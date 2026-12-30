@@ -9,6 +9,10 @@
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-5EEAD4?style=flat-square&labelColor=0B1220">
 </p>
 
+<p align="center">
+  <img src="assets/logo.svg" alt="apkdelta logo — a hand-drawn delta on folded paper" width="144">
+</p>
+
 <h1 align="center">apkdelta</h1>
 
 <p align="center"><strong>Playwright for APKs.</strong><br>
