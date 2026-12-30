@@ -82,10 +82,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_flow.add_argument("--device-id", dest="device_id")
 
     # mcp
-    p_mcp = sub.add_parser("mcp", help="Run MCP server (stdio by default, or --http for Streamable HTTP).")
-    p_mcp.add_argument("--http", action="store_true", help="Serve MCP over Streamable HTTP instead of stdio.")
+    p_mcp = sub.add_parser("mcp", help="Run MCP server (stdio by default, or --http for locked-down HTTP).")
+    p_mcp.add_argument("--http", action="store_true", help="Serve MCP over HTTP instead of stdio.")
     p_mcp.add_argument("--host", default="127.0.0.1")
     p_mcp.add_argument("--port", type=int, default=8765)
+    p_mcp.add_argument("--token", help="Bearer token for HTTP mode (or set APKDELTA_MCP_TOKEN).")
 
     return parser
 
@@ -93,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "mcp":
         if args.http:
-            serve_http(host=args.host, port=args.port)
+            serve_http(host=args.host, port=args.port, token=args.token)
         else:
             serve_stdio()
         return 0

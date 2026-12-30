@@ -123,8 +123,30 @@ def _infer_role(cls_name: str, clickable: bool, checkable: bool, scrollable: boo
     return "text"
 
 
-def _fingerprint(role: str, label: str, res_id: str, idx: int) -> str:
-    raw = f"{role}|{res_id}|{label}|{idx}".encode("utf-8")
+def _row_context(elem: ET.Element, parent_map: dict[ET.Element, ET.Element]) -> str:
+    """Collect surrounding text from the nearest multi-child container to disambiguate list rows."""
+    parent = parent_map.get(elem)
+    while parent is not None and len(list(parent)) < 2:
+        parent = parent_map.get(parent)
+    if parent is None:
+        return ""
+    texts: list[str] = []
+    for child in parent.iter("node"):
+        if child is elem:
+            continue
+        t = child.attrib.get("text", "").strip() or child.attrib.get("content-desc", "").strip()
+        if t and t not in texts:
+            texts.append(t)
+            if len(texts) >= 3:
+                break
+    return "|".join(texts)
+
+
+def _fingerprint(role: str, label: str, res_id: str, row_ctx: str, idx: int, unique_res_id: bool) -> str:
+    # Unique resource-id: keep ref stable across label changes ("Follow" -> "Following").
+    # Shared or missing resource-id: include label + row context so removing row 1 never shifts row 2's ref.
+    identity = res_id if unique_res_id else f"{res_id}|{label}|{row_ctx}"
+    raw = f"{role}|{identity}|{idx}".encode("utf-8")
     return hashlib.sha1(raw).hexdigest()[:10]
 
 
@@ -143,7 +165,17 @@ def parse_xml(
     next_id = prev.next_ref_id if prev else 1
     rev_num = int(prev.rev[1:]) + 1 if prev else 1
 
-    seen_counts: dict[tuple[str, str, str], int] = {}
+    parent_map: dict[ET.Element, ET.Element] = {}
+    res_id_counts: dict[str, int] = {}
+    for parent in root.iter():
+        for child in parent:
+            parent_map[child] = parent
+        if parent.tag == "node":
+            rid = parent.attrib.get("resource-id", "").rsplit("/", 1)[-1]
+            if rid:
+                res_id_counts[rid] = res_id_counts.get(rid, 0) + 1
+
+    seen_counts: dict[tuple[str, str], int] = {}
     nodes: list[UINode] = []
 
     for elem in root.iter("node"):
@@ -179,11 +211,14 @@ def parse_xml(
         if not label and not is_interactive:
             continue
 
-        key = (role, res_id, label)
+        unique_res_id = bool(res_id) and res_id_counts.get(res_id, 0) == 1
+        row_ctx = "" if unique_res_id else _row_context(elem, parent_map)
+        identity = res_id if unique_res_id else f"{res_id}|{label}|{row_ctx}"
+        key = (role, identity)
         idx = seen_counts.get(key, 0)
         seen_counts[key] = idx + 1
 
-        fp = _fingerprint(role, label, res_id, idx)
+        fp = _fingerprint(role, label, res_id, row_ctx, idx, unique_res_id)
         if fp in prev_map:
             ref = prev_map[fp].ref
         else:

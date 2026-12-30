@@ -48,14 +48,15 @@ def test_diff_no_change() -> None:
     assert diff_snapshots(s1, s2) == "NO_CHANGE"
 
 
-def test_res_id_keeps_ref_stable_on_input_value_change() -> None:
+def test_res_id_keeps_ref_stable_on_label_and_input_change() -> None:
     s1 = parse_xml(LOGIN_XML, screen="LoginActivity")
     s2 = parse_xml(LOGIN_UPDATED_XML, screen="LoginActivity", prev=s1)
     diff = diff_snapshots(s1, s2)
     assert "rev: r2 (from r1)" in diff
     assert '~ updated: input "Email" [ref=e1] value="user@test.com"' in diff
-    assert '- removed: button "Sign In" [ref=e3]' in diff
-    assert '+ added: button "Signing in..." [ref=e4] enabled=false' in diff
+    assert '~ updated: button "Signing in..." [ref=e3] enabled=false' in diff
+    assert "- removed:" not in diff
+    assert "+ added:" not in diff
 
 
 def test_state_persistence_roundtrip(tmp_path: Path) -> None:
@@ -76,24 +77,40 @@ def test_dump_ui_xml_strips_trailing_status_line() -> None:
     assert len(snap.nodes) == 3
 
 
-def test_shared_resource_id_list_items_never_shift_refs() -> None:
+def test_identical_list_buttons_never_shift_refs() -> None:
     list_before = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
     <hierarchy rotation="0">
-      <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete Alice" clickable="true" bounds="[0,100][500,200]" />
-      <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete Bob" clickable="true" bounds="[0,220][500,320]" />
+      <node class="android.widget.LinearLayout" bounds="[0,100][500,200]">
+        <node class="android.widget.TextView" text="Alice" bounds="[0,100][200,200]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,100][500,200]" />
+      </node>
+      <node class="android.widget.LinearLayout" bounds="[0,220][500,320]">
+        <node class="android.widget.TextView" text="Bob" bounds="[0,220][200,320]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,220][500,320]" />
+      </node>
+      <node class="android.widget.LinearLayout" bounds="[0,340][500,440]">
+        <node class="android.widget.TextView" text="Charlie" bounds="[0,340][200,440]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,340][500,440]" />
+      </node>
     </hierarchy>
     """
     list_after = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
     <hierarchy rotation="0">
-      <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete Bob" clickable="true" bounds="[0,100][500,200]" />
+      <node class="android.widget.LinearLayout" bounds="[0,100][500,200]">
+        <node class="android.widget.TextView" text="Bob" bounds="[0,100][200,200]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,100][500,200]" />
+      </node>
+      <node class="android.widget.LinearLayout" bounds="[0,220][500,320]">
+        <node class="android.widget.TextView" text="Charlie" bounds="[0,220][200,320]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,220][500,320]" />
+      </node>
     </hierarchy>
     """
     s1 = parse_xml(list_before, screen="Contacts")
     s2 = parse_xml(list_after, screen="Contacts", prev=s1)
-    assert s1.by_ref()["e1"].label == "Delete Alice"
-    assert s1.by_ref()["e2"].label == "Delete Bob"
-    assert "e1" not in s2.by_ref()
-    assert s2.by_ref()["e2"].label == "Delete Bob"
-    diff = diff_snapshots(s1, s2)
-    assert '- removed: button "Delete Alice" [ref=e1]' in diff
-    assert "Delete Bob" not in diff
+    assert s1.by_ref()["e2"].label == "Delete"
+    assert s1.by_ref()["e4"].label == "Delete"
+    assert s1.by_ref()["e6"].label == "Delete"
+    assert "e2" not in s2.by_ref()
+    assert s2.by_ref()["e4"].label == "Delete"
+    assert s2.by_ref()["e6"].label == "Delete"

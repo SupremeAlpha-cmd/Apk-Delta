@@ -31,20 +31,29 @@ changed: true
 Requires **Python 3.10+** and Android `adb` on your `PATH` (or `ANDROID_HOME`).
 
 ```bash
-pip install -e ".[dev]"
+pip install git+https://github.com/SupremeAlpha-cmd/Apk-Delta.git
 apkdelta device doctor
 ```
 
 Run an interactive verification loop:
 
 ```bash
-apkdelta build --flutter              # or --gradle
+apkdelta build --check                # fast headless unit/widget test inner loop
+apkdelta build --flutter              # or --gradle, --expo, --react-native
 apkdelta device install build/app/outputs/flutter-apk/app-debug.apk
 apkdelta device launch com.example.app
 apkdelta snapshot --full
 apkdelta act type e1 "dev@example.com"
 apkdelta act tap e3
+apkdelta device metrics com.example.app
 apkdelta screenshot --inline
+```
+
+To target a remote ADB server (e.g., over an SSH tunnel `ssh -N -L 15037:127.0.0.1:5037 user@vm`):
+
+```bash
+export APKDELTA_ADB_HOST=127.0.0.1
+export APKDELTA_ADB_PORT=15037
 ```
 
 Or run a declarative flow in one shot:
@@ -72,12 +81,18 @@ Run `apkdelta mcp` over stdio. Add it to your MCP client configuration (Claude D
 
 | Tool | Purpose |
 | :--- | :--- |
-| `device` | `doctor`, `list`, `boot`, `stop`, `install`, `launch`, `clear`, `logs` (PID-scoped + crash buffer fallback) |
-| `build` | Build Flutter or Gradle APKs and return path, size, duration, and SHA-256 |
+| `device` | `doctor`, `list`, `boot`, `stop`, `install`, `launch`, `clear`, `logs` (PID-scoped + crash buffer fallback), `metrics` (memory PSS & jank) |
+| `build` | Build Flutter, Gradle, Expo, or React Native APKs (with SHA-256), or run `fast_check` headless tests |
 | `snapshot` | Capture pruned, revisioned YAML tree (`diff`, `full`, or `find`) |
 | `act` | `tap`, `swipe` (coords or `up`/`down`/`left`/`right`), `type`, `key`, `wait_for` |
 | `screenshot` | Save full PNG to `.apkdelta/runs/`, optional `ref` crop and downscaled `inline` WebP/JPEG |
 | `flow` | Execute YAML/JSON `flow_path` or inline `steps`, stopping on first failure |
+
+For shared-device HTTP mode (requires Bearer token via `--token` or `APKDELTA_MCP_TOKEN`, `Content-Type: application/json`, and loopback `Origin` check):
+
+```bash
+APKDELTA_MCP_TOKEN="your-secret-token" apkdelta mcp --http --port 8765
+```
 
 ## Development
 

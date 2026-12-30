@@ -85,3 +85,10 @@ def test_mcp_flow_updates_shared_snapshot_store() -> None:
     assert resp is not None
     assert resp["result"]["isError"] is False
     assert srv._snapshots["emu-1"] is flow_snap
+
+
+def test_mcp_non_object_request_returns_invalid_request() -> None:
+    srv = MCPServer()
+    resp = srv.handle_request([])
+    assert resp is not None
+    assert resp["error"]["code"] == -32600

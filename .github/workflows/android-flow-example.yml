@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install apkdelta
-        run: pip install apkdelta
+        run: pip install git+https://github.com/SupremeAlpha-cmd/Apk-Delta.git
       - name: Run apkdelta flow in Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:

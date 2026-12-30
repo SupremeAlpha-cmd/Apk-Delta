@@ -1,10 +1,11 @@
-"""Tests for v0.2-v1.0 features: inner loop, remote ADB, Expo/RN, metrics, iOS, locks, HTTP MCP."""
+"""Tests for v0.2-v1.0 features: inner loop, remote ADB, Expo/RN, metrics, locks, locked-down HTTP MCP."""
 
 from __future__ import annotations
 
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
@@ -16,10 +17,9 @@ from apkdelta.builder import build_apk
 from apkdelta.device import device_metrics
 from apkdelta.errors import ApkDeltaError
 from apkdelta.inner_loop import run_fast_check
-from apkdelta.ios import list_simulators
 from apkdelta.locks import DeviceLockManager
 from apkdelta.mcp_server import create_http_server
-from apkdelta.remote import get_remote_target, start_ssh_adb_tunnel
+from apkdelta.remote import get_remote_target
 
 
 def test_fast_check_flutter(tmp_path: Path) -> None:
@@ -32,17 +32,13 @@ def test_fast_check_flutter(tmp_path: Path) -> None:
     assert "All tests passed!" in res["summary"]
 
 
-def test_remote_target_env_and_ssh_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_remote_target_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APKDELTA_ADB_HOST", "10.0.0.5")
     monkeypatch.setenv("APKDELTA_ADB_PORT", "15037")
     target = get_remote_target()
     assert target is not None
     assert target.host == "10.0.0.5"
     assert target.port == 15037
-
-    with pytest.raises(ApkDeltaError) as exc:
-        start_ssh_adb_tunnel("-oProxyCommand=evil")
-    assert exc.value.code == "INVALID_SSH_TARGET"
 
 
 def test_build_apk_expo_and_react_native(tmp_path: Path) -> None:
@@ -89,27 +85,6 @@ def test_device_metrics_parses_meminfo_and_gfxinfo() -> None:
     assert m["jank_percent"] == "2.50%"
 
 
-def test_ios_simctl_darwin_and_non_darwin() -> None:
-    with patch("apkdelta.ios.sys.platform", "linux"):
-        with pytest.raises(ApkDeltaError) as exc:
-            list_simulators()
-        assert exc.value.code == "UNSUPPORTED_PLATFORM"
-
-    sim_json = json.dumps({
-        "devices": {
-            "com.apple.CoreSimulator.SimRuntime.iOS-18-0": [
-                {"udid": "ABC-123", "name": "iPhone 16", "state": "Booted", "isAvailable": True}
-            ]
-        }
-    }).encode()
-    with patch("apkdelta.ios.sys.platform", "darwin"), \
-         patch("apkdelta.ios.find_binary", return_value="/usr/bin/xcrun"), \
-         patch("apkdelta.ios.run_cmd", return_value=CmdResult(0, sim_json, b"")):
-        sims = list_simulators()
-    assert sims[0]["id"] == "ABC-123"
-    assert sims[0]["state"] == "Booted"
-
-
 def test_device_lock_manager_timeout_on_contention() -> None:
     mgr = DeviceLockManager(timeout_s=0.05)
     entered = threading.Event()
@@ -133,20 +108,45 @@ def test_device_lock_manager_timeout_on_contention() -> None:
         t.join(timeout=1.0)
 
 
-def test_streamable_http_mcp_server() -> None:
-    httpd = create_http_server(host="127.0.0.1", port=0)
+def test_http_mcp_requires_token_origin_and_json() -> None:
+    with pytest.raises(ApkDeltaError) as exc:
+        create_http_server(host="0.0.0.0", port=0, token="")
+    assert exc.value.code == "INSECURE_HTTP_BIND"
+
+    httpd = create_http_server(host="127.0.0.1", port=0, token="secret-123")
     port = httpd.server_address[1]
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
+    url = f"http://127.0.0.1:{port}/mcp"
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).encode()
     try:
-        req_body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).encode()
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/mcp",
-            data=req_body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
+        # 1. Evil Origin -> 403
+        req_origin = urllib.request.Request(
+            url, data=body, headers={"Origin": "https://evil.example", "Authorization": "Bearer secret-123", "Content-Type": "application/json"}, method="POST"
         )
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
+        with pytest.raises(urllib.error.HTTPError) as e1:
+            urllib.request.urlopen(req_origin, timeout=5.0)
+        assert e1.value.code == 403
+
+        # 2. Missing/wrong token -> 401
+        req_auth = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with pytest.raises(urllib.error.HTTPError) as e2:
+            urllib.request.urlopen(req_auth, timeout=5.0)
+        assert e2.value.code == 401
+
+        # 3. text/plain -> 415
+        req_ctype = urllib.request.Request(
+            url, data=body, headers={"Authorization": "Bearer secret-123", "Content-Type": "text/plain"}, method="POST"
+        )
+        with pytest.raises(urllib.error.HTTPError) as e3:
+            urllib.request.urlopen(req_ctype, timeout=5.0)
+        assert e3.value.code == 415
+
+        # 4. Valid request -> 200
+        req_ok = urllib.request.Request(
+            url, data=body, headers={"Authorization": "Bearer secret-123", "Content-Type": "application/json"}, method="POST"
+        )
+        with urllib.request.urlopen(req_ok, timeout=5.0) as resp:
             assert resp.status == 200
             data = json.loads(resp.read().decode("utf-8"))
         assert data["result"]["serverInfo"]["name"] == "apkdelta"

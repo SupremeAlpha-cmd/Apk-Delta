@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import secrets
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, TextIO
+from urllib.parse import urlparse
 
 from apkdelta import __version__
 from apkdelta.actions import run_act
@@ -234,7 +237,13 @@ class MCPServer:
 
         raise ApkDeltaError("UNKNOWN_TOOL", f"Unknown tool: {name!r}")
 
-    def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
+    def handle_request(self, req: Any) -> dict[str, Any] | None:
+        if not isinstance(req, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request: expected a JSON object."},
+            }
         req_id = req.get("id")
         method = req.get("method")
         params = req.get("params") or {}
@@ -327,12 +336,31 @@ def serve_stdio(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
             stdout.flush()
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _is_allowed_origin(origin: str) -> bool:
+    parsed = urlparse(origin)
+    return parsed.scheme in ("http", "https") and (parsed.hostname or "") in _LOOPBACK_HOSTS
+
+
 def create_http_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     mcp_server: MCPServer | None = None,
+    token: str | None = None,
 ) -> ThreadingHTTPServer:
-    """Create a Streamable HTTP JSON-RPC 2.0 MCP server (v1.0 Shared Device Lab)."""
+    """Create a locked-down Streamable HTTP JSON-RPC 2.0 MCP server."""
+    resolved_token = token if token is not None else os.environ.get("APKDELTA_MCP_TOKEN", "").strip()
+    if host not in _LOOPBACK_HOSTS and not resolved_token:
+        raise ApkDeltaError(
+            "INSECURE_HTTP_BIND",
+            f"Refusing to bind HTTP MCP server to non-loopback host {host!r} without an auth token.",
+            "Pass --token or set APKDELTA_MCP_TOKEN.",
+        )
+    if not resolved_token:
+        resolved_token = secrets.token_urlsafe(24)
+
     shared_mcp = mcp_server or MCPServer()
 
     class _MCPHandler(BaseHTTPRequestHandler):
@@ -340,6 +368,23 @@ def create_http_server(
             if self.path not in ("/mcp", "/"):
                 self.send_error(404, "Not Found")
                 return
+
+            origin = self.headers.get("Origin")
+            if origin is not None and not _is_allowed_origin(origin):
+                self._send_json(403, {"error": "FORBIDDEN_ORIGIN", "message": "Origin not allowed."})
+                return
+
+            auth = self.headers.get("Authorization", "")
+            expected = f"Bearer {resolved_token}"
+            if not secrets.compare_digest(auth, expected):
+                self._send_json(401, {"error": "UNAUTHORIZED", "message": "Missing or invalid Bearer token."})
+                return
+
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                self._send_json(415, {"error": "UNSUPPORTED_MEDIA_TYPE", "message": "Content-Type must be application/json."})
+                return
+
             length = int(self.headers.get("Content-Length", "0"))
             raw_body = self.rfile.read(length).decode("utf-8", errors="replace")
             try:
@@ -366,11 +411,14 @@ def create_http_server(
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
-    return ThreadingHTTPServer((host, port), _MCPHandler)
+    httpd = ThreadingHTTPServer((host, port), _MCPHandler)
+    httpd.auth_token = resolved_token  # type: ignore[attr-defined]
+    return httpd
 
 
-def serve_http(host: str = "127.0.0.1", port: int = 8765) -> None:
-    httpd = create_http_server(host=host, port=port)
+def serve_http(host: str = "127.0.0.1", port: int = 8765, token: str | None = None) -> None:
+    httpd = create_http_server(host=host, port=port, token=token)
+    print(f"apkdelta MCP HTTP listening on http://{host}:{port}/mcp (Bearer token required)", file=sys.stderr)
     try:
         httpd.serve_forever()
     finally:
