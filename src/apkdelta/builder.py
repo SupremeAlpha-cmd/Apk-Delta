@@ -1,8 +1,9 @@
-"""Gradle and Flutter APK build wrapper with artifact metadata & SHA-256."""
+"""Gradle, Flutter, Expo, and React Native APK build wrapper with SHA-256."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -20,15 +21,30 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _detect_toolchain(project_root: Path) -> str:
+def detect_toolchain(project_root: Path) -> str:
     if (project_root / "pubspec.yaml").is_file():
         return "flutter"
-    if (project_root / "gradlew").is_file() or (project_root / "build.gradle").is_file() or (project_root / "build.gradle.kts").is_file():
+    pkg_json = project_root / "package.json"
+    if pkg_json.is_file():
+        try:
+            data = json.loads(pkg_json.read_text(encoding="utf-8"))
+            deps = {**data.get("dependencies", {}), **data.get("devDependencies", {})}
+            if "expo" in deps:
+                return "expo"
+            if "react-native" in deps:
+                return "react-native"
+        except (OSError, ValueError):
+            pass
+    if (
+        (project_root / "gradlew").is_file()
+        or (project_root / "build.gradle").is_file()
+        or (project_root / "build.gradle.kts").is_file()
+    ):
         return "gradle"
     raise ApkDeltaError(
         "TOOLCHAIN_NOT_DETECTED",
-        f"Could not detect Flutter or Gradle project in {str(project_root)!r}.",
-        "Pass toolchain='flutter' or toolchain='gradle' explicitly, or check project_dir.",
+        f"Could not detect Flutter, Expo, React Native, or Gradle project in {str(project_root)!r}.",
+        "Pass toolchain='flutter'|'gradle'|'expo'|'react-native' explicitly, or check project_dir.",
     )
 
 
@@ -58,7 +74,7 @@ def build_apk(
     if not root.is_dir():
         raise ApkDeltaError("INVALID_PROJECT_DIR", f"project_dir is not a directory: {root}")
 
-    selected = _detect_toolchain(root) if toolchain == "auto" else toolchain
+    selected = detect_toolchain(root) if toolchain == "auto" else toolchain
     start = time.monotonic()
 
     if selected == "flutter":
@@ -75,6 +91,28 @@ def build_apk(
         task = "assembleDebug" if mode == "debug" else "assembleRelease"
         run_cmd([gradle_bin, task], cwd=root, timeout=600.0)
         apk_path = _find_latest_apk([root / "app" / "build" / "outputs" / "apk", root / "build" / "outputs" / "apk"], mode)
+    elif selected == "expo":
+        npx_bin = find_binary("npx")
+        if not npx_bin:
+            raise ApkDeltaError("NPX_NOT_FOUND", "npx binary not found on PATH.")
+        if not (root / "android").is_dir():
+            run_cmd([npx_bin, "expo", "prebuild", "--platform", "android", "--non-interactive"], cwd=root, timeout=300.0)
+        gradlew = root / "android" / "gradlew"
+        gradle_bin = str(gradlew) if gradlew.is_file() else find_binary("gradle")
+        if not gradle_bin:
+            raise ApkDeltaError("GRADLE_NOT_FOUND", "Neither android/gradlew nor system gradle found.")
+        task = "assembleDebug" if mode == "debug" else "assembleRelease"
+        run_cmd([gradle_bin, task], cwd=root / "android", timeout=600.0)
+        apk_path = _find_latest_apk([root / "android" / "app" / "build" / "outputs" / "apk"], mode)
+    elif selected == "react-native":
+        android_dir = root / "android"
+        gradlew = android_dir / "gradlew"
+        gradle_bin = str(gradlew) if gradlew.is_file() else find_binary("gradle")
+        if not gradle_bin or not android_dir.is_dir():
+            raise ApkDeltaError("GRADLE_NOT_FOUND", "React Native android/gradlew not found.")
+        task = "assembleDebug" if mode == "debug" else "assembleRelease"
+        run_cmd([gradle_bin, task], cwd=android_dir, timeout=600.0)
+        apk_path = _find_latest_apk([android_dir / "app" / "build" / "outputs" / "apk"], mode)
     else:
         raise ApkDeltaError("INVALID_TOOLCHAIN", f"Unsupported toolchain: {selected!r}")
 

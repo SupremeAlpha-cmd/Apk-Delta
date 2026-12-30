@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -186,6 +187,32 @@ def device_logs(
     }
 
 
+_TOTAL_PSS_RE = re.compile(r"TOTAL\s+PSS:\s*(\d+)")
+_TOTAL_FRAMES_RE = re.compile(r"Total frames rendered:\s*(\d+)")
+_JANKY_FRAMES_RE = re.compile(r"Janky frames:\s*(\d+)\s*\(([^)]+)\)")
+
+
+def device_metrics(package: str, *, device_id: str | None = None) -> dict[str, Any]:
+    """Capture compact memory (PSS) and frame/jank telemetry for a running package."""
+    target = resolve_device_id(device_id)
+    pkg = validate_package(package)
+    mem = adb_run(target, ["shell", "dumpsys", "meminfo", pkg], timeout=15.0, check=False)
+    gfx = adb_run(target, ["shell", "dumpsys", "gfxinfo", pkg], timeout=15.0, check=False)
+
+    pss_match = _TOTAL_PSS_RE.search(mem.text)
+    total_frames = _TOTAL_FRAMES_RE.search(gfx.text)
+    janky_frames = _JANKY_FRAMES_RE.search(gfx.text)
+
+    return {
+        "device_id": target,
+        "package": pkg,
+        "total_pss_kb": int(pss_match.group(1)) if pss_match else None,
+        "total_frames": int(total_frames.group(1)) if total_frames else None,
+        "janky_frames": int(janky_frames.group(1)) if janky_frames else None,
+        "jank_percent": janky_frames.group(2) if janky_frames else None,
+    }
+
+
 def run_device_action(
     action: str,
     *,
@@ -220,4 +247,8 @@ def run_device_action(
         return device_clear(package, device_id=device_id)
     if action == "logs":
         return device_logs(package, since=since, device_id=device_id)
+    if action == "metrics":
+        if not package:
+            raise ApkDeltaError("MISSING_PACKAGE", "Action 'metrics' requires 'package'.")
+        return device_metrics(package, device_id=device_id)
     raise ApkDeltaError("UNKNOWN_DEVICE_ACTION", f"Unknown device action: {action!r}")

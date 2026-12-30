@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, TextIO
 
 from apkdelta import __version__
@@ -14,6 +15,8 @@ from apkdelta.builder import build_apk
 from apkdelta.device import run_device_action
 from apkdelta.errors import ApkDeltaError
 from apkdelta.flow import run_flow
+from apkdelta.inner_loop import run_fast_check
+from apkdelta.locks import DeviceLockManager
 from apkdelta.snapshot import Snapshot, capture_snapshot
 from apkdelta.vision import capture_screenshot
 
@@ -30,7 +33,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["doctor", "list", "boot", "stop", "install", "launch", "clear", "logs"],
+                    "enum": ["doctor", "list", "boot", "stop", "install", "launch", "clear", "logs", "metrics"],
                 },
                 "device_id": {"type": "string", "description": "Optional adb serial. Defaults to single active device."},
                 "avd": {"type": "string", "description": "AVD name for boot."},
@@ -43,15 +46,16 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "build",
-        "description": "Build an Android APK with Gradle or Flutter. Returns path, size, duration, and SHA-256.",
+        "description": "Build an Android APK with Gradle, Flutter, Expo, or React Native, or run fast headless unit/widget checks.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
             "required": ["toolchain"],
             "properties": {
-                "toolchain": {"type": "string", "enum": ["auto", "flutter", "gradle"]},
+                "toolchain": {"type": "string", "enum": ["auto", "flutter", "gradle", "expo", "react-native"]},
                 "project_dir": {"type": "string", "default": "."},
                 "mode": {"type": "string", "enum": ["debug", "release"], "default": "debug"},
+                "fast_check": {"type": "boolean", "default": False, "description": "Run headless unit/widget tests instead of full APK build."},
             },
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False},
@@ -125,8 +129,9 @@ _TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
 class MCPServer:
-    def __init__(self) -> None:
+    def __init__(self, lock_timeout_s: float = 60.0) -> None:
         self._snapshots: dict[str, Snapshot] = {}
+        self._locks = DeviceLockManager(timeout_s=lock_timeout_s)
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "device":
@@ -141,22 +146,29 @@ class MCPServer:
             return {"content": [{"type": "text", "text": json.dumps(out, indent=2)}]}
 
         if name == "build":
-            out = build_apk(
-                args["toolchain"],
-                project_dir=args.get("project_dir", "."),
-                mode=args.get("mode", "debug"),
-            )
+            if args.get("fast_check"):
+                out = run_fast_check(
+                    args["toolchain"],
+                    project_dir=args.get("project_dir", "."),
+                )
+            else:
+                out = build_apk(
+                    args["toolchain"],
+                    project_dir=args.get("project_dir", "."),
+                    mode=args.get("mode", "debug"),
+                )
             return {"content": [{"type": "text", "text": json.dumps(out, indent=2)}]}
 
         if name == "snapshot":
             dev = resolve_device_id(args.get("device_id"))
-            snap, rendered = capture_snapshot(
-                dev,
-                mode=args.get("mode", "diff"),
-                find=args.get("find"),
-                prev=self._snapshots.get(dev),
-            )
-            self._snapshots[dev] = snap
+            with self._locks.acquire(dev):
+                snap, rendered = capture_snapshot(
+                    dev,
+                    mode=args.get("mode", "diff"),
+                    find=args.get("find"),
+                    prev=self._snapshots.get(dev),
+                )
+                self._snapshots[dev] = snap
             return {"content": [{"type": "text", "text": rendered}]}
 
         if name == "act":
@@ -167,29 +179,31 @@ class MCPServer:
                     "INVALID_ARGUMENT",
                     f"'timeout_s' must be an integer, got {raw_timeout!r}.",
                 )
-            snap, rendered = run_act(
-                args["action"],
-                ref=args.get("ref"),
-                coords=args.get("coords"),
-                text=args.get("text"),
-                keycode=args.get("keycode"),
-                timeout_s=raw_timeout,
-                clear_first=bool(args.get("clear_first", False)),
-                gone=bool(args.get("gone", False)),
-                device_id=dev,
-                prev=self._snapshots.get(dev),
-            )
-            self._snapshots[dev] = snap
+            with self._locks.acquire(dev):
+                snap, rendered = run_act(
+                    args["action"],
+                    ref=args.get("ref"),
+                    coords=args.get("coords"),
+                    text=args.get("text"),
+                    keycode=args.get("keycode"),
+                    timeout_s=raw_timeout,
+                    clear_first=bool(args.get("clear_first", False)),
+                    gone=bool(args.get("gone", False)),
+                    device_id=dev,
+                    prev=self._snapshots.get(dev),
+                )
+                self._snapshots[dev] = snap
             return {"content": [{"type": "text", "text": rendered}]}
 
         if name == "screenshot":
             dev = resolve_device_id(args.get("device_id"))
-            shot = capture_screenshot(
-                ref=args.get("ref"),
-                inline=bool(args.get("inline", False)),
-                device_id=dev,
-                prev=self._snapshots.get(dev),
-            )
+            with self._locks.acquire(dev):
+                shot = capture_screenshot(
+                    ref=args.get("ref"),
+                    inline=bool(args.get("inline", False)),
+                    device_id=dev,
+                    prev=self._snapshots.get(dev),
+                )
             inline_bytes = shot.pop("inline_bytes", None)
             mime_type = shot.pop("mime_type", None)
             content: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(shot, indent=2)}]
@@ -203,15 +217,16 @@ class MCPServer:
 
         if name == "flow":
             dev = resolve_device_id(args.get("device_id"))
-            receipt = run_flow(
-                flow_path=args.get("flow_path"),
-                steps=args.get("steps"),
-                device_id=dev,
-                prev_snap=self._snapshots.get(dev),
-            )
-            last_snap = receipt.pop("_last_snapshot", None)
-            if last_snap is not None:
-                self._snapshots[dev] = last_snap
+            with self._locks.acquire(dev):
+                receipt = run_flow(
+                    flow_path=args.get("flow_path"),
+                    steps=args.get("steps"),
+                    device_id=dev,
+                    prev_snap=self._snapshots.get(dev),
+                )
+                last_snap = receipt.pop("_last_snapshot", None)
+                if last_snap is not None:
+                    self._snapshots[dev] = last_snap
             return {
                 "content": [{"type": "text", "text": json.dumps(receipt, indent=2)}],
                 "isError": not receipt.get("ok", False),
@@ -310,3 +325,53 @@ def serve_stdio(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> None:
         if resp is not None:
             stdout.write(json.dumps(resp) + "\n")
             stdout.flush()
+
+
+def create_http_server(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    mcp_server: MCPServer | None = None,
+) -> ThreadingHTTPServer:
+    """Create a Streamable HTTP JSON-RPC 2.0 MCP server (v1.0 Shared Device Lab)."""
+    shared_mcp = mcp_server or MCPServer()
+
+    class _MCPHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path not in ("/mcp", "/"):
+                self.send_error(404, "Not Found")
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_body = self.rfile.read(length).decode("utf-8", errors="replace")
+            try:
+                req = json.loads(raw_body)
+            except json.JSONDecodeError as exc:
+                err_resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
+                self._send_json(400, err_resp)
+                return
+            resp = shared_mcp.handle_request(req)
+            if resp is None:
+                self.send_response(202)
+                self.end_headers()
+                return
+            self._send_json(200, resp)
+
+        def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    return ThreadingHTTPServer((host, port), _MCPHandler)
+
+
+def serve_http(host: str = "127.0.0.1", port: int = 8765) -> None:
+    httpd = create_http_server(host=host, port=port)
+    try:
+        httpd.serve_forever()
+    finally:
+        httpd.server_close()

@@ -96,9 +96,18 @@ def get_adb_bin() -> str:
     return adb
 
 
-def list_connected_devices() -> list[dict[str, str]]:
+def _adb_prefix() -> list[str]:
+    from apkdelta.remote import get_remote_target
+
     adb = get_adb_bin()
-    res = run_cmd([adb, "devices", "-l"], timeout=10.0)
+    remote = get_remote_target()
+    if remote:
+        return [adb, "-H", remote.host, "-P", str(remote.port)]
+    return [adb]
+
+
+def list_connected_devices() -> list[dict[str, str]]:
+    res = run_cmd([*_adb_prefix(), "devices", "-l"], timeout=10.0)
     devices: list[dict[str, str]] = []
     for line in res.text.splitlines()[1:]:
         line = line.strip()
@@ -141,8 +150,7 @@ def adb_run(
     timeout: float = 30.0,
     check: bool = True,
 ) -> CmdResult:
-    adb = get_adb_bin()
-    return run_cmd([adb, "-s", device_id, *adb_args], timeout=timeout, check=check)
+    return run_cmd([*_adb_prefix(), "-s", device_id, *adb_args], timeout=timeout, check=check)
 
 
 def get_screen_size(device_id: str) -> tuple[int, int]:

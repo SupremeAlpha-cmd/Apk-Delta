@@ -1,0 +1,26 @@
+# Example ephemeral CI workflow for running apkdelta flows on GitHub Actions.
+# Copy to your app repository under .github/workflows/apkdelta.yml.
+name: Android Smoke Flow (apkdelta)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  apkdelta-smoke:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install apkdelta
+        run: pip install apkdelta
+      - name: Run apkdelta flow in Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          script: |
+            apkdelta device doctor
+            apkdelta build --auto
+            apkdelta flow flows/smoke.yaml

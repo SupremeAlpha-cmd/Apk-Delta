@@ -14,7 +14,8 @@ from apkdelta.builder import build_apk
 from apkdelta.device import run_device_action
 from apkdelta.errors import ApkDeltaError
 from apkdelta.flow import run_flow
-from apkdelta.mcp_server import serve_stdio
+from apkdelta.inner_loop import run_fast_check
+from apkdelta.mcp_server import serve_http, serve_stdio
 from apkdelta.snapshot import capture_snapshot
 from apkdelta.vision import capture_screenshot
 
@@ -27,8 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     # device
-    p_dev = sub.add_parser("device", help="Manage Android devices, apps, and logs.")
-    p_dev.add_argument("action", choices=["doctor", "list", "boot", "stop", "install", "launch", "clear", "logs"])
+    p_dev = sub.add_parser("device", help="Manage Android devices, apps, logs, and metrics.")
+    p_dev.add_argument("action", choices=["doctor", "list", "boot", "stop", "install", "launch", "clear", "logs", "metrics"])
     p_dev.add_argument("target", nargs="?", help="Optional positional APK path, package, or AVD depending on action.")
     p_dev.add_argument("--device-id", dest="device_id")
     p_dev.add_argument("--avd")
@@ -37,14 +38,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_dev.add_argument("--since")
 
     # build
-    p_build = sub.add_parser("build", help="Build an Android APK with Flutter or Gradle.")
+    p_build = sub.add_parser("build", help="Build an Android APK or run fast headless inner-loop checks.")
     grp = p_build.add_mutually_exclusive_group()
     grp.add_argument("--flutter", action="store_const", const="flutter", dest="toolchain")
     grp.add_argument("--gradle", action="store_const", const="gradle", dest="toolchain")
+    grp.add_argument("--expo", action="store_const", const="expo", dest="toolchain")
+    grp.add_argument("--react-native", action="store_const", const="react-native", dest="toolchain")
     grp.add_argument("--auto", action="store_const", const="auto", dest="toolchain")
     p_build.set_defaults(toolchain="auto")
     p_build.add_argument("--project-dir", default=".")
     p_build.add_argument("--mode", choices=["debug", "release"], default="debug")
+    p_build.add_argument("--check", action="store_true", dest="fast_check", help="Run fast headless unit/widget tests instead of full APK build.")
 
     # snapshot
     p_snap = sub.add_parser("snapshot", help="Capture pruned, revisioned ref tree.")
@@ -78,20 +82,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_flow.add_argument("--device-id", dest="device_id")
 
     # mcp
-    sub.add_parser("mcp", help="Run stdio MCP server.")
+    p_mcp = sub.add_parser("mcp", help="Run MCP server (stdio by default, or --http for Streamable HTTP).")
+    p_mcp.add_argument("--http", action="store_true", help="Serve MCP over Streamable HTTP instead of stdio.")
+    p_mcp.add_argument("--host", default="127.0.0.1")
+    p_mcp.add_argument("--port", type=int, default=8765)
 
     return parser
 
 
 def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "mcp":
-        serve_stdio()
+        if args.http:
+            serve_http(host=args.host, port=args.port)
+        else:
+            serve_stdio()
         return 0
 
     if args.command == "device":
         avd = args.avd or (args.target if args.action == "boot" else None)
         apk = args.apk_path or (args.target if args.action == "install" else None)
-        pkg = args.package or (args.target if args.action in ("launch", "clear", "logs") else None)
+        pkg = args.package or (args.target if args.action in ("launch", "clear", "logs", "metrics") else None)
         out = run_device_action(
             args.action,
             device_id=args.device_id,
@@ -104,7 +114,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "build":
-        out = build_apk(args.toolchain, project_dir=args.project_dir, mode=args.mode)
+        if args.fast_check:
+            out = run_fast_check(args.toolchain, project_dir=args.project_dir)
+        else:
+            out = build_apk(args.toolchain, project_dir=args.project_dir, mode=args.mode)
         print(json.dumps(out, indent=2))
         return 0
 
