@@ -110,8 +110,8 @@ def test_device_lock_manager_timeout_on_contention() -> None:
 
 def test_http_mcp_requires_token_origin_and_json() -> None:
     with pytest.raises(ApkDeltaError) as exc:
-        create_http_server(host="0.0.0.0", port=0, token="")
-    assert exc.value.code == "INSECURE_HTTP_BIND"
+        create_http_server(host="127.0.0.1", port=0, token="")
+    assert exc.value.code == "MISSING_HTTP_TOKEN"
 
     httpd = create_http_server(host="127.0.0.1", port=0, token="secret-123")
     port = httpd.server_address[1]

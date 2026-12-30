@@ -116,17 +116,58 @@ def test_identical_list_buttons_never_shift_refs() -> None:
     assert s2.by_ref()["e6"].label == "Delete"
 
 
-def test_ambiguous_identical_siblings_expire_old_refs() -> None:
-    ambiguous_xml = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+def test_two_named_rows_shrink_to_one_keeps_surviving_ref() -> None:
+    two_rows = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+    <hierarchy rotation="0">
+      <node class="android.widget.LinearLayout" bounds="[0,100][500,200]">
+        <node class="android.widget.TextView" text="Alice" bounds="[0,100][200,200]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,100][500,200]" />
+      </node>
+      <node class="android.widget.LinearLayout" bounds="[0,220][500,320]">
+        <node class="android.widget.TextView" text="Bob" bounds="[0,220][200,320]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,220][500,320]" />
+      </node>
+    </hierarchy>
+    """
+    one_row = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+    <hierarchy rotation="0">
+      <node class="android.widget.LinearLayout" bounds="[0,100][500,200]">
+        <node class="android.widget.TextView" text="Bob" bounds="[0,100][200,200]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,100][500,200]" />
+      </node>
+    </hierarchy>
+    """
+    s1 = parse_xml(two_rows, screen="Contacts")
+    s2 = parse_xml(one_row, screen="Contacts", prev=s1)
+    assert s1.by_ref()["e4"].label == "Delete"
+    assert s2.by_ref()["e4"].label == "Delete"
+    assert "e2" not in s2.by_ref()
+
+
+def test_ambiguous_identical_siblings_keep_refs_when_unchanged_and_expire_on_change() -> None:
+    three_buttons = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+    <hierarchy rotation="0">
+      <node class="android.widget.Button" text="Delete" clickable="true" bounds="[0,100][500,200]" />
+      <node class="android.widget.Button" text="Delete" clickable="true" bounds="[0,220][500,320]" />
+      <node class="android.widget.Button" text="Delete" clickable="true" bounds="[0,340][500,440]" />
+    </hierarchy>
+    """
+    two_buttons = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
     <hierarchy rotation="0">
       <node class="android.widget.Button" text="Delete" clickable="true" bounds="[0,100][500,200]" />
       <node class="android.widget.Button" text="Delete" clickable="true" bounds="[0,220][500,320]" />
     </hierarchy>
     """
-    s1 = parse_xml(ambiguous_xml, screen="List")
-    s2 = parse_xml(ambiguous_xml, screen="List", prev=s1)
-    assert list(s1.by_ref().keys()) == ["e1", "e2"]
-    # Ambiguous siblings must not reuse e1/e2; old refs expire so agents re-snapshot safely.
-    assert "e1" not in s2.by_ref()
-    assert "e2" not in s2.by_ref()
-    assert list(s2.by_ref().keys()) == ["e3", "e4"]
+    s1 = parse_xml(three_buttons, screen="List")
+    s2 = parse_xml(three_buttons, screen="List", prev=s1)
+    assert list(s1.by_ref().keys()) == ["e1", "e2", "e3"]
+    assert list(s2.by_ref().keys()) == ["e1", "e2", "e3"]
+    assert diff_snapshots(s1, s2) == "NO_CHANGE"
+
+    s3 = parse_xml(two_buttons, screen="List", prev=s2)
+    assert "e1" not in s3.by_ref()
+    assert "e2" not in s3.by_ref()
+    diff = diff_snapshots(s2, s3)
+    assert diff != "NO_CHANGE"
+    assert "[ref=e4]" in diff
+    assert "[ref=e5]" in diff

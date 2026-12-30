@@ -396,14 +396,12 @@ def create_http_server(
 ) -> ThreadingHTTPServer:
     """Create a locked-down Streamable HTTP JSON-RPC 2.0 MCP server."""
     resolved_token = token if token is not None else os.environ.get("APKDELTA_MCP_TOKEN", "").strip()
-    if host not in _LOOPBACK_HOSTS and not resolved_token:
+    if not resolved_token:
         raise ApkDeltaError(
-            "INSECURE_HTTP_BIND",
-            f"Refusing to bind HTTP MCP server to non-loopback host {host!r} without an auth token.",
+            "MISSING_HTTP_TOKEN",
+            "HTTP MCP server requires an explicit auth token.",
             "Pass --token or set APKDELTA_MCP_TOKEN.",
         )
-    if not resolved_token:
-        resolved_token = secrets.token_urlsafe(24)
 
     shared_mcp = mcp_server or MCPServer()
 

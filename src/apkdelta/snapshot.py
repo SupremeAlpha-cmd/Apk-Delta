@@ -176,7 +176,7 @@ def parse_xml(
                 res_id_counts[rid] = res_id_counts.get(rid, 0) + 1
 
     seen_counts: dict[tuple[str, str], int] = {}
-    raw_nodes: list[tuple[str, str, str, tuple[int, int, int, int], str, bool | None, bool, bool, bool, tuple[str, str]]] = []
+    raw_nodes: list[tuple[str, str, str, str, str, str, tuple[int, int, int, int], str, bool | None, bool, bool, bool, tuple[str, str]]] = []
 
     for elem in root.iter("node"):
         bounds = _parse_bounds(elem.attrib.get("bounds", ""))
@@ -212,23 +212,41 @@ def parse_xml(
             continue
 
         unique_res_id = bool(res_id) and res_id_counts.get(res_id, 0) == 1
-        row_ctx = "" if unique_res_id else _row_context(elem, parent_map)
+        row_ctx = _row_context(elem, parent_map)
         identity = res_id if unique_res_id else f"{res_id}|{label}|{row_ctx}"
         key = (role, identity)
         idx = seen_counts.get(key, 0)
         seen_counts[key] = idx + 1
 
         fp = _fingerprint(role, label, res_id, row_ctx, idx, unique_res_id)
-        raw_nodes.append((fp, role, label, bounds, value, checked, enabled, secret, scrollable, key))
+        # Fallback fingerprint when a shared-id list shrinks from >=2 rows to 1 row:
+        # preserve the surviving row's prior row-context fingerprint and ref.
+        if unique_res_id and fp not in prev_map:
+            row_fp = _fingerprint(role, label, res_id, row_ctx, idx, False)
+            if row_fp in prev_map:
+                fp = row_fp
+                key = (role, f"{res_id}|{label}|{row_ctx}")
+                seen_counts[key] = seen_counts.get(key, 0) + 1
+
+        raw_nodes.append((fp, role, label, res_id, row_ctx, identity, bounds, value, checked, enabled, secret, scrollable, key))
+
+    prev_key_counts: dict[tuple[str, str], int] = {}
+    if prev:
+        for pn in prev.nodes:
+            pk = (pn.role, pn.label)
+            prev_key_counts[pk] = prev_key_counts.get(pk, 0) + 1
 
     nodes: list[UINode] = []
-    for fp, role, label, bounds, value, checked, enabled, secret, scrollable, key in raw_nodes:
+    for fp, role, label, res_id, row_ctx, identity, bounds, value, checked, enabled, secret, scrollable, key in raw_nodes:
         ambiguous = seen_counts[key] > 1
-        if not ambiguous and fp in prev_map:
+        same_ambiguous_count = ambiguous and prev_key_counts.get((role, label), 0) == sum(
+            1 for _, r, lbl, *_ in raw_nodes if r == role and lbl == label
+        )
+        if fp in prev_map and (not ambiguous or same_ambiguous_count):
             ref = prev_map[fp].ref
         else:
-            # Expire refs on ambiguous identical siblings so agents get REF_NOT_FOUND
-            # and re-snapshot instead of tapping the wrong row.
+            # Expire refs when ambiguous identical siblings changed count so agents
+            # re-snapshot instead of tapping the wrong row.
             ref = f"e{next_id}"
             next_id += 1
 
@@ -262,7 +280,10 @@ def diff_snapshots(prev: Snapshot | None, curr: Snapshot) -> str:
     added = [n for fp, n in curr_map.items() if fp not in prev_map]
     changed = [
         n for fp, n in curr_map.items()
-        if fp in prev_map and prev_map[fp].state_tuple() != n.state_tuple()
+        if fp in prev_map and (
+            prev_map[fp].state_tuple() != n.state_tuple()
+            or prev_map[fp].ref != n.ref
+        )
     ]
     screen_changed = prev.screen != curr.screen
 
