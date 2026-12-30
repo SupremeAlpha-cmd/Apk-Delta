@@ -8,7 +8,9 @@
 
 - **Ref-based YAML trees:** Prunes noisy Android view hierarchies into deterministic element refs (`e1`, `e2`) with `resource-id` stability across state updates.
 - **Diff-only updates:** Locally hashes and diffs each screen against the previous revision (`~ updated`, `+ added`, `- removed`, or `NO_CHANGE`).
-- **One-shot flows:** Run multi-step YAML/JSON verification sequences in a single call, waking the agent only on failure with a compact receipt (failing step, diff, screenshot path, and crash logs).
+- **One-shot flows:** Run multi-step YAML/JSON verification sequences in a single call, waking the agent only on failure with a compact receipt (failing step, diff, screenshot path, and cleaned crash logs). Every run (pass or fail) persists a replayable receipt to `.apkdelta/receipts/<utc>-<id>/receipt.json` + `receipt.txt` (per-step timing, diff token estimates, artifacts; typed text redacted).
+- **Stable refs + tap-by-text:** Refs survive navigation away and back via a persisted fingerprint registry; flows can also `tap` by `text:` label instead of hardcoding refs.
+- **Reliable launch:** Resolves the LAUNCHER activity (`cmd package resolve-activity`) and starts it with `am start`, falling back to intent launch then `monkey` (which fails on some Android images).
 - **Lazy vision:** Saves full PNGs to `.apkdelta/runs/<timestamp>/` for humans; only sends downscaled WebP/JPEG attachments (or `ref`-cropped regions) when `inline=true` is requested.
 - **Minimal 6-tool surface:** `device`, `build`, `snapshot`, `act`, `screenshot`, `flow`.
 

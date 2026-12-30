@@ -70,6 +70,21 @@ def run_act(
     prior = prev or load_snapshot_state(target, workspace)
 
     if action == "tap":
+        if not ref and not coords and text:
+            # Tap-by-text: stable across ref churn / navigation, ideal for flows.
+            snap = prior
+            if snap is None:
+                snap, _ = capture_snapshot(target, mode="full", workspace=workspace)
+                prior = snap
+            needle = text.strip().lower()
+            exact = [n for n in snap.nodes if n.label.lower() == needle]
+            partial = [n for n in snap.nodes if needle in n.label.lower()]
+            matches = exact or partial
+            if not matches:
+                raise ApkDeltaError("TEXT_NOT_FOUND", f"No element matching text {text!r} on screen {snap.screen!r}.", "Run snapshot --full to inspect labels.")
+            if len(matches) > 1:
+                raise ApkDeltaError("TEXT_AMBIGUOUS", f"Text {text!r} matches {len(matches)} elements: " + ", ".join(f"{n.label!r}[{n.ref}]" for n in matches), "Use a ref or more specific text.")
+            ref = matches[0].ref
         x, y = _resolve_target_xy(target, ref=ref, coords=coords, prev=prior, workspace=workspace)
         adb_run(target, ["shell", "input", "tap", str(x), str(y)], timeout=15.0)
         return capture_snapshot(target, mode="diff", prev=prior, workspace=workspace)

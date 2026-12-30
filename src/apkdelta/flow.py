@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from apkdelta.actions import run_act
 from apkdelta.adb import resolve_device_id
 from apkdelta.device import device_clear, device_launch, device_logs
 from apkdelta.errors import ApkDeltaError
+from apkdelta.receipts import estimate_tokens, write_receipt
 from apkdelta.snapshot import Snapshot, capture_snapshot
 from apkdelta.validation import resolve_workspace_path
 from apkdelta.vision import capture_screenshot
@@ -87,9 +89,13 @@ def run_flow(
     last_diff = ""
     artifacts: list[str] = []
     completed = 0
+    step_records: list[dict[str, Any]] = []
+    flow_started = time.monotonic()
 
     for idx, raw_step in enumerate(loaded_steps, start=1):
         action, params = _parse_step(raw_step)
+        step_started = time.monotonic()
+        diff_before = last_diff
         try:
             if action == "launch":
                 pkg = params.get("package") or params.get("value") or default_pkg
@@ -121,8 +127,8 @@ def run_flow(
                     workspace=workspace,
                 )
             elif action == "assert":
-                if prev_snap is None:
-                    prev_snap, last_diff = capture_snapshot(target, mode="full", workspace=workspace)
+                # Always recapture: asserting a stale snapshot passes/fails wrongly.
+                prev_snap, last_diff = capture_snapshot(target, mode="diff", prev=prev_snap, workspace=workspace)
                 expected_text = params.get("text") or params.get("value")
                 expected_screen = params.get("screen")
                 if expected_text:
@@ -144,7 +150,17 @@ def run_flow(
                 raise ApkDeltaError("UNKNOWN_FLOW_STEP", f"Unsupported flow step action: {action!r}")
 
             completed += 1
+            step_records.append({
+                "index": idx, "action": action, "params": _redact_step_params(action, params),
+                "ok": True, "duration_ms": round((time.monotonic() - step_started) * 1000),
+                "diff_tokens": estimate_tokens(last_diff) if last_diff != diff_before else 0,
+            })
         except ApkDeltaError as exc:
+            step_records.append({
+                "index": idx, "action": action, "params": _redact_step_params(action, params),
+                "ok": False, "duration_ms": round((time.monotonic() - step_started) * 1000),
+                "diff_tokens": estimate_tokens(last_diff), "error": exc.to_dict(),
+            })
             # Capture failure artifacts best-effort without masking the original error.
             failure_shot: str | None = None
             try:
@@ -161,7 +177,7 @@ def run_flow(
             except Exception:
                 pass
 
-            return {
+            result = {
                 "ok": False,
                 "device_id": target,
                 "completed_steps": completed,
@@ -176,10 +192,14 @@ def run_flow(
                 "failure_screenshot": failure_shot,
                 "logs_excerpt": log_excerpt,
                 "artifacts": artifacts,
+                "steps": step_records,
+                "duration_ms": round((time.monotonic() - flow_started) * 1000),
                 "_last_snapshot": prev_snap,
             }
+            result["receipt_path"] = _save_receipt(result, workspace)
+            return result
 
-    return {
+    result = {
         "ok": True,
         "device_id": target,
         "completed_steps": completed,
@@ -187,5 +207,17 @@ def run_flow(
         "last_rev": prev_snap.rev if prev_snap else None,
         "last_diff": last_diff,
         "artifacts": artifacts,
+        "steps": step_records,
+        "duration_ms": round((time.monotonic() - flow_started) * 1000),
         "_last_snapshot": prev_snap,
     }
+    result["receipt_path"] = _save_receipt(result, workspace)
+    return result
+
+
+def _save_receipt(result: dict[str, Any], workspace: Path | None) -> str | None:
+    try:
+        payload = {k: v for k, v in result.items() if not k.startswith("_")}
+        return write_receipt(payload, workspace)
+    except Exception:
+        return None

@@ -119,22 +119,54 @@ def device_install(
     return {"device_id": target, "apk_path": str(resolved), "status": "installed"}
 
 
+_COMPONENT_RE = re.compile(r"([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+)/(\.?[A-Za-z][A-Za-z0-9_$.]*)")
+
+
+def _resolve_launcher_component(target: str, pkg: str) -> str | None:
+    """Resolve LAUNCHER activity via cmd package; monkey is unreliable on some images."""
+    for args in (
+        ["shell", "cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", pkg],
+        ["shell", "cmd", "package", "resolve-activity", "--brief", pkg],
+        ["shell", "pm", "resolve-activity", "--brief", pkg],
+    ):
+        res = adb_run(target, args, timeout=15.0, check=False)
+        if res.returncode != 0:
+            continue
+        for line in res.text.splitlines():
+            m = _COMPONENT_RE.search(line.strip())
+            if m and m.group(1) == pkg:
+                activity = m.group(2)
+                if activity.startswith("."):
+                    activity = pkg + activity
+                return f"{pkg}/{activity}"
+    return None
+
+
 def device_launch(package: str, *, device_id: str | None = None) -> dict[str, str]:
     target = resolve_device_id(device_id)
     pkg = validate_package(package)
-    res = adb_run(
-        target,
-        ["shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"],
-        timeout=20.0,
-        check=False,
+    errors: list[str] = []
+    component = _resolve_launcher_component(target, pkg)
+    attempts: list[tuple[str, list[str]]] = []
+    if component:
+        attempts.append(("am_start_component", ["shell", "am", "start", "-n", component]))
+    attempts.append(("am_start_intent", ["shell", "am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", pkg]))
+    attempts.append(("monkey", ["shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"]))
+    for method, args in attempts:
+        res = adb_run(target, args, timeout=20.0, check=False)
+        text = (res.text + "\n" + res.err_text).strip()
+        failed = res.returncode != 0 or "No activities found" in text or "Error:" in text or "does not exist" in text
+        if not failed:
+            out = {"device_id": target, "package": pkg, "status": "launched", "method": method}
+            if component:
+                out["component"] = component
+            return out
+        errors.append(f"{method}: rc={res.returncode} {text[:300]}")
+    raise ApkDeltaError(
+        "LAUNCH_FAILED",
+        f"Could not launch package {pkg!r}: " + " | ".join(errors),
+        "Verify the package is installed and has a LAUNCHER activity.",
     )
-    if res.returncode != 0 or "No activities found" in res.text:
-        raise ApkDeltaError(
-            "LAUNCH_FAILED",
-            f"Could not launch package {pkg!r}: {res.text.strip() or res.err_text.strip()}",
-            "Verify the package is installed and has a LAUNCHER activity.",
-        )
-    return {"device_id": target, "package": pkg, "status": "launched"}
 
 
 def device_clear(package: str, *, device_id: str | None = None) -> dict[str, str]:
@@ -142,6 +174,50 @@ def device_clear(package: str, *, device_id: str | None = None) -> dict[str, str
     pkg = validate_package(package)
     adb_run(target, ["shell", "pm", "clear", pkg], timeout=20.0)
     return {"device_id": target, "package": pkg, "status": "cleared"}
+
+
+_NOISE_RE = re.compile(
+    r"(EGL|gralloc|BufferQueue|SurfaceFlinger|HWUI|OpenGLRenderer|vulkan|Adreno|Mali|"
+    r"libEGL|eglMakeCurrent|eglSwapBuffers|Choreographer.*Skipped|Davey!|"
+    r"eglCreate|GraphicBuffer|BLASTBufferQueue|input.*(Channel|dispatcher)|"
+    r"WindowManager.*(relayout|addWindow)|ActivityTaskManager.*START)",
+    re.IGNORECASE,
+)
+_SIGNAL_RE = re.compile(
+    r"(FATAL EXCEPTION|AndroidRuntime|Exception|Error|Caused by|flutter|Unhandled|"
+    r"Process:.*PID|ANR in|signal \d+|Abort message)",
+    re.IGNORECASE,
+)
+
+
+def clean_log_lines(lines: list[str], package: str | None = None, *, max_lines: int = 80) -> list[str]:
+    """Drop graphics/window noise, dedupe, keep signal lines (crashes first in tail order)."""
+    kept: list[str] = []
+    seen: set[str] = set()
+    for raw in lines:
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        signal = bool(_SIGNAL_RE.search(line)) or bool(package and package in line)
+        if _NOISE_RE.search(line) and not signal:
+            continue
+        # Collapse repeated identical lines (logcat spam) keeping first occurrence.
+        key = re.sub(r"^\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+", "", line)
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(line)
+    if len(kept) <= max_lines:
+        return kept
+    # Over budget: prefer signal lines, preserve chronological order among chosen.
+    signal_idx = [i for i, ln in enumerate(kept) if _SIGNAL_RE.search(ln) or (package and package in ln)]
+    chosen = set(signal_idx[-max_lines:]) if len(signal_idx) >= max_lines else set(signal_idx)
+    # Fill remaining budget with most recent non-signal lines.
+    for i in range(len(kept) - 1, -1, -1):
+        if len(chosen) >= max_lines:
+            break
+        chosen.add(i)
+    return [kept[i] for i in sorted(chosen)]
 
 
 def device_logs(
@@ -177,7 +253,7 @@ def device_logs(
             lines = [ln for ln in combined if ln.strip()]
         source = "crash+error_buffer"
 
-    tail = lines[-max_lines:]
+    tail = clean_log_lines(lines, pkg, max_lines=max_lines)
     return {
         "device_id": target,
         "package": pkg,

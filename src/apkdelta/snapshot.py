@@ -7,7 +7,7 @@ import json
 import re
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from apkdelta.adb import adb_run, get_foreground_screen
@@ -29,6 +29,8 @@ ROLE_MAP = {
     "TextView": "text",
     "ImageView": "image",
     "WebView": "webview",
+    "ProgressBar": "progress",
+    "SeekBar": "slider",
 }
 
 
@@ -56,6 +58,8 @@ class UINode:
     def format_line(self) -> str:
         label_part = f' "{_escape(self.label)}"' if self.label else ""
         parts = [f"{self.role}{label_part} [ref={self.ref}]"]
+        if self.role == "progress" and self.value:
+            parts.append(f'value="{_escape(self.value)}"')
         if self.role == "input":
             if self.secret:
                 parts.append("secret=true")
@@ -76,6 +80,9 @@ class Snapshot:
     screen: str
     nodes: list[UINode]
     next_ref_id: int
+    # fingerprint -> ref for every element ever seen on this device, so refs
+    # survive navigation away and back (courtyard -> lesson -> courtyard).
+    ref_registry: dict[str, str] = field(default_factory=dict)
 
     def by_fingerprint(self) -> dict[str, UINode]:
         return {n.fingerprint: n for n in self.nodes}
@@ -180,11 +187,18 @@ def parse_xml(
 
     for elem in root.iter("node"):
         bounds = _parse_bounds(elem.attrib.get("bounds", ""))
-        if bounds is None:
-            continue
-
         text = elem.attrib.get("text", "").strip()
         desc = elem.attrib.get("content-desc", "").strip()
+        if bounds is None:
+            # Flutter semantics sometimes emit text nodes with degenerate bounds;
+            # keep the text (audit: lesson Japanese was absent from raw XML, so
+            # that loss is app semantics, but degenerate nodes must not add to it).
+            m = BOUNDS_RE.fullmatch(elem.attrib.get("bounds", "").strip())
+            if not m or not (text or desc):
+                continue
+            x1, y1, x2, y2 = map(int, m.groups())
+            bounds = (x1, y1, max(x2, x1 + 1), max(y2, y1 + 1))
+
         res_id = elem.attrib.get("resource-id", "").rsplit("/", 1)[-1]
         clickable = elem.attrib.get("clickable") == "true"
         checkable = elem.attrib.get("checkable") == "true"
@@ -208,6 +222,10 @@ def parse_xml(
             label = text or desc or res_id
             value = ""
 
+        if role == "progress":
+            # content-desc is usually the percent ("17"); expose as value, not stray text.
+            value = label
+            label = res_id or "progress"
         if not label and not is_interactive:
             continue
 
@@ -230,6 +248,11 @@ def parse_xml(
 
         raw_nodes.append((fp, role, label, res_id, row_ctx, identity, bounds, value, checked, enabled, secret, scrollable, key))
 
+    registry: dict[str, str] = dict(prev.ref_registry) if prev else {}
+    if prev:
+        for pn in prev.nodes:
+            registry.setdefault(pn.fingerprint, pn.ref)
+    used_refs = {n.ref for n in prev.nodes} if prev else set()
     prev_key_counts: dict[tuple[str, str], int] = {}
     if prev:
         for pn in prev.nodes:
@@ -244,11 +267,18 @@ def parse_xml(
         )
         if fp in prev_map and (not ambiguous or same_ambiguous_count):
             ref = prev_map[fp].ref
+        elif fp in registry and not ambiguous and registry[fp] not in {n.ref for n in nodes}:
+            # Element seen on an earlier screen (navigation away and back):
+            # restore its original ref instead of minting a new one.
+            ref = registry[fp]
         else:
             # Expire refs when ambiguous identical siblings changed count so agents
             # re-snapshot instead of tapping the wrong row.
+            while f"e{next_id}" in used_refs or f"e{next_id}" in registry.values():
+                next_id += 1
             ref = f"e{next_id}"
             next_id += 1
+        registry[fp] = ref
 
         nodes.append(
             UINode(
@@ -265,7 +295,7 @@ def parse_xml(
             )
         )
 
-    return Snapshot(rev=f"r{rev_num}", screen=screen, nodes=nodes, next_ref_id=next_id)
+    return Snapshot(rev=f"r{rev_num}", screen=screen, nodes=nodes, next_ref_id=next_id, ref_registry=registry)
 
 
 def diff_snapshots(prev: Snapshot | None, curr: Snapshot) -> str:
@@ -336,6 +366,7 @@ def load_snapshot_state(device_id: str, workspace: Path | None = None) -> Snapsh
             screen=data["screen"],
             nodes=nodes,
             next_ref_id=data["next_ref_id"],
+            ref_registry=dict(data.get("ref_registry") or {n.fingerprint: n.ref for n in nodes}),
         )
     except (OSError, KeyError, TypeError, ValueError):
         return None
@@ -348,6 +379,7 @@ def save_snapshot_state(device_id: str, snap: Snapshot, workspace: Path | None =
         "rev": snap.rev,
         "screen": snap.screen,
         "next_ref_id": snap.next_ref_id,
+        "ref_registry": snap.ref_registry or {n.fingerprint: n.ref for n in snap.nodes},
         "nodes": [asdict(n) for n in snap.nodes],
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
