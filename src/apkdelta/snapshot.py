@@ -316,14 +316,20 @@ def diff_snapshots(prev: Snapshot | None, curr: Snapshot) -> str:
         )
     ]
     screen_changed = prev.screen != curr.screen
+    common = set(prev_map) & set(curr_map)
+    prev_order = [n.ref for n in prev.nodes if n.fingerprint in common]
+    curr_order = [n.ref for n in curr.nodes if n.fingerprint in common]
+    order_changed = prev_order != curr_order
 
-    if not (removed or added or changed or screen_changed):
+    if not (removed or added or changed or screen_changed or order_changed):
         return "NO_CHANGE"
 
     lines = [f"rev: {curr.rev} (from {prev.rev})"]
     if screen_changed:
         lines.append(f"screen: {prev.screen} -> {curr.screen}")
     lines.append("changed: true")
+    if order_changed:
+        lines.append(f"order: {','.join(curr_order)}")
 
     for n in removed:
         lines.append(f"- removed: {n.format_line()}")

@@ -116,6 +116,40 @@ def test_identical_list_buttons_never_shift_refs() -> None:
     assert s2.by_ref()["e6"].label == "Delete"
 
 
+def test_named_rows_swap_keeps_refs_and_reports_order() -> None:
+    before = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+    <hierarchy rotation="0">
+      <node class="android.widget.LinearLayout" bounds="[0,100][500,200]">
+        <node class="android.widget.TextView" text="Alice" bounds="[0,100][200,200]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,100][500,200]" />
+      </node>
+      <node class="android.widget.LinearLayout" bounds="[0,220][500,320]">
+        <node class="android.widget.TextView" text="Bob" bounds="[0,220][200,320]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,220][500,320]" />
+      </node>
+    </hierarchy>
+    """
+    after = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+    <hierarchy rotation="0">
+      <node class="android.widget.LinearLayout" bounds="[0,100][500,200]">
+        <node class="android.widget.TextView" text="Bob" bounds="[0,100][200,200]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,100][500,200]" />
+      </node>
+      <node class="android.widget.LinearLayout" bounds="[0,220][500,320]">
+        <node class="android.widget.TextView" text="Alice" bounds="[0,220][200,320]" />
+        <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete" clickable="true" bounds="[200,220][500,320]" />
+      </node>
+    </hierarchy>
+    """
+    s1 = parse_xml(before, screen="Contacts")
+    s2 = parse_xml(after, screen="Contacts", prev=s1)
+    assert [n.label for n in s2.nodes] == ["Bob", "Delete", "Alice", "Delete"]
+    assert [n.ref for n in s2.nodes] == ["e3", "e4", "e1", "e2"]
+    diff = diff_snapshots(s1, s2)
+    assert diff != "NO_CHANGE"
+    assert "order: e3,e4,e1,e2" in diff
+
+
 def test_two_named_rows_shrink_to_one_keeps_surviving_ref() -> None:
     two_rows = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
     <hierarchy rotation="0">
