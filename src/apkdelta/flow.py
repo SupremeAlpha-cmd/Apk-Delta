@@ -63,17 +63,27 @@ def _parse_step(raw_step: Any) -> tuple[str, dict[str, Any]]:
     raise ApkDeltaError("INVALID_FLOW_STEP", f"Ambiguous flow step: {raw_step!r}")
 
 
+def _redact_step_params(action: str, params: dict[str, Any]) -> dict[str, Any]:
+    if action != "type":
+        return dict(params)
+    redacted = dict(params)
+    for secret_key in ("text", "value"):
+        if secret_key in redacted and redacted[secret_key] is not None:
+            redacted[secret_key] = "[REDACTED]"
+    return redacted
+
+
 def run_flow(
     *,
     flow_path: str | None = None,
     steps: list[dict[str, Any]] | None = None,
     device_id: str | None = None,
+    prev_snap: Snapshot | None = None,
     workspace: Path | None = None,
 ) -> dict[str, Any]:
     target = resolve_device_id(device_id)
     default_pkg, loaded_steps = _load_steps(flow_path, steps, workspace)
 
-    prev_snap: Snapshot | None = None
     last_diff = ""
     artifacts: list[str] = []
     completed = 0
@@ -156,12 +166,17 @@ def run_flow(
                 "device_id": target,
                 "completed_steps": completed,
                 "total_steps": len(loaded_steps),
-                "failed_step": {"index": idx, "action": action, "params": params},
+                "failed_step": {
+                    "index": idx,
+                    "action": action,
+                    "params": _redact_step_params(action, params),
+                },
                 "error": exc.to_dict(),
                 "last_diff": last_diff,
                 "failure_screenshot": failure_shot,
                 "logs_excerpt": log_excerpt,
                 "artifacts": artifacts,
+                "_last_snapshot": prev_snap,
             }
 
     return {
@@ -172,4 +187,5 @@ def run_flow(
         "last_rev": prev_snap.rev if prev_snap else None,
         "last_diff": last_diff,
         "artifacts": artifacts,
+        "_last_snapshot": prev_snap,
     }

@@ -142,6 +142,17 @@ def escape_adb_input_text(text: str) -> str:
     """Escape text for `adb shell input text` (which passes through on-device sh)."""
     if not text:
         raise ApkDeltaError("EMPTY_TEXT", "Text to type cannot be empty.")
+    if any(ord(ch) < 32 and ch != "\t" for ch in text):
+        raise ApkDeltaError(
+            "INVALID_TEXT",
+            "Newlines and control characters are not allowed in `type` text.",
+            "Split lines into multiple `type` calls and use `act key ENTER` between them.",
+        )
+    if "%s" in text:
+        raise ApkDeltaError(
+            "UNESCAPABLE_TEXT",
+            "Literal '%s' cannot be typed via `adb shell input text` because Android treats '%s' as a space.",
+        )
     try:
         text.encode("ascii")
     except UnicodeEncodeError as exc:

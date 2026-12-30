@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
-from apkdelta.snapshot import diff_snapshots, load_snapshot_state, parse_xml, save_snapshot_state
+from apkdelta.adb import CmdResult
+from apkdelta.snapshot import diff_snapshots, dump_ui_xml, load_snapshot_state, parse_xml, save_snapshot_state
 
 LOGIN_XML = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
 <hierarchy rotation="0">
@@ -46,15 +48,14 @@ def test_diff_no_change() -> None:
     assert diff_snapshots(s1, s2) == "NO_CHANGE"
 
 
-def test_res_id_keeps_ref_stable_on_label_change() -> None:
+def test_res_id_keeps_ref_stable_on_input_value_change() -> None:
     s1 = parse_xml(LOGIN_XML, screen="LoginActivity")
     s2 = parse_xml(LOGIN_UPDATED_XML, screen="LoginActivity", prev=s1)
     diff = diff_snapshots(s1, s2)
     assert "rev: r2 (from r1)" in diff
     assert '~ updated: input "Email" [ref=e1] value="user@test.com"' in diff
-    assert '~ updated: button "Signing in..." [ref=e3] enabled=false' in diff
-    assert "- removed:" not in diff
-    assert "+ added:" not in diff
+    assert '- removed: button "Sign In" [ref=e3]' in diff
+    assert '+ added: button "Signing in..." [ref=e4] enabled=false' in diff
 
 
 def test_state_persistence_roundtrip(tmp_path: Path) -> None:
@@ -64,3 +65,35 @@ def test_state_persistence_roundtrip(tmp_path: Path) -> None:
     assert loaded is not None
     assert loaded.rev == "r1"
     assert loaded.nodes == s1.nodes
+
+
+def test_dump_ui_xml_strips_trailing_status_line() -> None:
+    raw_adb_out = LOGIN_XML + "\nUI hierchary dumped to: /dev/tty\n"
+    with patch("apkdelta.snapshot.adb_run", return_value=CmdResult(0, raw_adb_out.encode(), b"")):
+        xml = dump_ui_xml("emu-1")
+    assert xml.endswith("</hierarchy>")
+    snap = parse_xml(xml, screen="LoginActivity")
+    assert len(snap.nodes) == 3
+
+
+def test_shared_resource_id_list_items_never_shift_refs() -> None:
+    list_before = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+    <hierarchy rotation="0">
+      <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete Alice" clickable="true" bounds="[0,100][500,200]" />
+      <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete Bob" clickable="true" bounds="[0,220][500,320]" />
+    </hierarchy>
+    """
+    list_after = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+    <hierarchy rotation="0">
+      <node class="android.widget.Button" resource-id="com.app:id/delete" text="Delete Bob" clickable="true" bounds="[0,100][500,200]" />
+    </hierarchy>
+    """
+    s1 = parse_xml(list_before, screen="Contacts")
+    s2 = parse_xml(list_after, screen="Contacts", prev=s1)
+    assert s1.by_ref()["e1"].label == "Delete Alice"
+    assert s1.by_ref()["e2"].label == "Delete Bob"
+    assert "e1" not in s2.by_ref()
+    assert s2.by_ref()["e2"].label == "Delete Bob"
+    diff = diff_snapshots(s1, s2)
+    assert '- removed: button "Delete Alice" [ref=e1]' in diff
+    assert "Delete Bob" not in diff

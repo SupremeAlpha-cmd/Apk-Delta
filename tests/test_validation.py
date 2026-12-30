@@ -57,3 +57,9 @@ def test_escape_adb_input_text() -> None:
     with pytest.raises(ApkDeltaError) as exc:
         escape_adb_input_text("café")
     assert exc.value.code == "NON_ASCII_TEXT"
+    with pytest.raises(ApkDeltaError) as nl_exc:
+        escape_adb_input_text("hi\nreboot")
+    assert nl_exc.value.code == "INVALID_TEXT"
+    with pytest.raises(ApkDeltaError) as pct_exc:
+        escape_adb_input_text("100%sure")
+    assert pct_exc.value.code == "UNESCAPABLE_TEXT"

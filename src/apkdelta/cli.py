@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Sequence
 
 from apkdelta.actions import run_act
@@ -156,12 +157,19 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.command == "screenshot":
         shot = capture_screenshot(ref=args.ref, inline=args.inline, device_id=args.device_id)
-        shot.pop("inline_bytes", None)
+        inline_bytes = shot.pop("inline_bytes", None)
+        if inline_bytes and "mime_type" in shot:
+            ext = "webp" if shot["mime_type"] == "image/webp" else "jpg"
+            png_path = Path(shot["path"])
+            inline_path = png_path.with_name(f"{png_path.stem}_inline.{ext}")
+            inline_path.write_bytes(inline_bytes)
+            shot["inline_path"] = str(inline_path)
         print(json.dumps(shot, indent=2))
         return 0
 
     if args.command == "flow":
         receipt = run_flow(flow_path=args.flow_path, device_id=args.device_id)
+        receipt.pop("_last_snapshot", None)
         print(json.dumps(receipt, indent=2))
         return 0 if receipt.get("ok") else 1
 

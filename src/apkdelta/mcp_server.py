@@ -161,13 +161,19 @@ class MCPServer:
 
         if name == "act":
             dev = resolve_device_id(args.get("device_id"))
+            raw_timeout = args.get("timeout_s", 15)
+            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int):
+                raise ApkDeltaError(
+                    "INVALID_ARGUMENT",
+                    f"'timeout_s' must be an integer, got {raw_timeout!r}.",
+                )
             snap, rendered = run_act(
                 args["action"],
                 ref=args.get("ref"),
                 coords=args.get("coords"),
                 text=args.get("text"),
                 keycode=args.get("keycode"),
-                timeout_s=int(args.get("timeout_s", 15)),
+                timeout_s=raw_timeout,
                 clear_first=bool(args.get("clear_first", False)),
                 gone=bool(args.get("gone", False)),
                 device_id=dev,
@@ -196,11 +202,16 @@ class MCPServer:
             return {"content": content}
 
         if name == "flow":
+            dev = resolve_device_id(args.get("device_id"))
             receipt = run_flow(
                 flow_path=args.get("flow_path"),
                 steps=args.get("steps"),
-                device_id=args.get("device_id"),
+                device_id=dev,
+                prev_snap=self._snapshots.get(dev),
             )
+            last_snap = receipt.pop("_last_snapshot", None)
+            if last_snap is not None:
+                self._snapshots[dev] = last_snap
             return {
                 "content": [{"type": "text", "text": json.dumps(receipt, indent=2)}],
                 "isError": not receipt.get("ok", False),
@@ -258,6 +269,12 @@ class MCPServer:
                 }
             except KeyError as exc:
                 err = ApkDeltaError("MISSING_ARGUMENT", f"Missing required argument: {exc}")
+                result = {
+                    "content": [{"type": "text", "text": json.dumps(err.to_dict(), indent=2)}],
+                    "isError": True,
+                }
+            except Exception as exc:
+                err = ApkDeltaError("INTERNAL_ERROR", f"Unexpected error: {exc}")
                 result = {
                     "content": [{"type": "text", "text": json.dumps(err.to_dict(), indent=2)}],
                     "isError": True,

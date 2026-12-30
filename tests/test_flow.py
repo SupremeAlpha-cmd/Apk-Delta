@@ -49,3 +49,20 @@ def test_flow_yaml_stops_on_failure_with_receipt(tmp_path: Path) -> None:
     assert receipt["failed_step"]["action"] == "assert"
     assert receipt["error"]["error"] == "ASSERT_FAILED"
     assert receipt["failure_screenshot"] == str(tmp_path / "fail.png")
+
+
+def test_flow_redacts_failed_type_text(tmp_path: Path) -> None:
+    from apkdelta.errors import ApkDeltaError
+
+    with patch("apkdelta.flow.resolve_device_id", return_value="emu-1"), \
+         patch("apkdelta.flow.run_act", side_effect=ApkDeltaError("REF_NOT_FOUND", "missing")), \
+         patch("apkdelta.flow.capture_screenshot", side_effect=RuntimeError("no screen")), \
+         patch("apkdelta.flow.device_logs", side_effect=RuntimeError("no logs")):
+        receipt = run_flow(
+            steps=[{"type": {"ref": "e2", "text": "SuperSecretPassword!"}}],
+            workspace=tmp_path,
+        )
+
+    assert receipt["ok"] is False
+    assert receipt["failed_step"]["params"]["text"] == "[REDACTED]"
+    assert "SuperSecretPassword!" not in str(receipt)

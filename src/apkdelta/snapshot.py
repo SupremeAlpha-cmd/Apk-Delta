@@ -124,10 +124,7 @@ def _infer_role(cls_name: str, clickable: bool, checkable: bool, scrollable: boo
 
 
 def _fingerprint(role: str, label: str, res_id: str, idx: int) -> str:
-    # Prefer resource-id as the identity anchor when present so dynamic text updates
-    # (e.g. "Follow" -> "Following") emit `~ updated` with the same ref instead of remove+add.
-    identity = res_id if res_id else label
-    raw = f"{role}|{identity}|{res_id}|{idx}".encode("utf-8")
+    raw = f"{role}|{res_id}|{label}|{idx}".encode("utf-8")
     return hashlib.sha1(raw).hexdigest()[:10]
 
 
@@ -182,8 +179,7 @@ def parse_xml(
         if not label and not is_interactive:
             continue
 
-        identity = res_id if res_id else label
-        key = (role, identity, res_id)
+        key = (role, res_id, label)
         idx = seen_counts.get(key, 0)
         seen_counts[key] = idx + 1
 
@@ -306,8 +302,9 @@ def dump_ui_xml(device_id: str, retries: int = 3) -> str:
         )
         text = res.text
         xml_start = text.find("<?xml")
-        if xml_start != -1:
-            return text[xml_start:]
+        xml_end = text.find("</hierarchy>")
+        if xml_start != -1 and xml_end != -1 and xml_end > xml_start:
+            return text[xml_start : xml_end + len("</hierarchy>")]
         last_err = res.err_text.strip() or text.strip()
         if attempt < retries - 1:
             time.sleep(0.4 * (attempt + 1))

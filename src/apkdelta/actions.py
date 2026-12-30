@@ -8,7 +8,7 @@ from typing import Any
 
 from apkdelta.adb import adb_run, get_screen_size, resolve_device_id
 from apkdelta.errors import ApkDeltaError
-from apkdelta.snapshot import Snapshot, capture_snapshot, load_snapshot_state
+from apkdelta.snapshot import Snapshot, capture_snapshot, diff_snapshots, load_snapshot_state
 from apkdelta.validation import (
     escape_adb_input_text,
     parse_norm_point,
@@ -110,12 +110,13 @@ def run_act(
         if not text:
             raise ApkDeltaError("MISSING_TEXT", "Action 'wait_for' requires 'text' to wait for.")
         needle = text.strip().lower()
+        initial_prior = prior
         deadline = time.monotonic() + max(1, min(timeout_s, 120))
         while time.monotonic() < deadline:
-            curr, rendered = capture_snapshot(target, mode="diff", prev=prior, workspace=workspace)
+            curr, _ = capture_snapshot(target, mode="diff", prev=prior, workspace=workspace)
             matched = any(needle in n.label.lower() or needle in n.value.lower() for n in curr.nodes)
             if (not gone and matched) or (gone and not matched):
-                return curr, rendered
+                return curr, diff_snapshots(initial_prior, curr)
             prior = curr
             time.sleep(0.6)
         cond = f"disappear: {text!r}" if gone else f"appear: {text!r}"
