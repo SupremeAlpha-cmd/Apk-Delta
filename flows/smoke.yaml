@@ -1,0 +1,15 @@
+# Example smoke flow — copy, set your package, adjust refs/labels to your app.
+# Run: apkdelta flow flows/smoke.yaml
+# Every run writes a receipt to .apkdelta/receipts/<utc>-<id>/
+package: com.example.app
+steps:
+  - action: launch
+  - action: snapshot
+    mode: full
+  - action: type
+    ref: e1
+    text: "dev@example.com"
+  - action: tap
+    ref: e3
+  - action: assert
+    text: "Home"

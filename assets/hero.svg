@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="apkdelta — Playwright for APKs">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1220"/><stop offset="1" stop-color="#0E2A2E"/>
+    </linearGradient>
+    <pattern id="dots" width="44" height="44" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.6" fill="#FFFFFF" opacity="0.14"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#dots)"/>
+  <g font-family="Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <rect x="72" y="64" width="68" height="68" rx="18" fill="#A3E635"/>
+    <path d="M106 82 L126 116 L86 116 Z" fill="none" stroke="#0B1220" stroke-width="7" stroke-linejoin="round"/>
+    <text x="158" y="114" font-size="44" font-weight="800" fill="#F8FAFC">apkdelta</text>
+    <text x="72" y="222" font-size="62" font-weight="800" fill="#F8FAFC">Playwright</text>
+    <text x="72" y="292" font-size="62" font-weight="800" fill="#A3E635">for APKs.</text>
+    <text x="72" y="342" font-size="29" fill="#CBD5E1">The diff-only verification loop</text>
+    <text x="72" y="380" font-size="29" fill="#CBD5E1">for AI agents building Android apps.</text>
+    <g font-size="17" font-weight="700" fill="#A3E635">
+      <rect x="72" y="408" width="128" height="40" rx="20" fill="#0F172A" stroke="#334155"/>
+      <text x="92" y="434">6 MCP tools</text>
+      <rect x="212" y="408" width="122" height="40" rx="20" fill="#0F172A" stroke="#334155"/>
+      <text x="232" y="434">stable refs</text>
+      <rect x="346" y="408" width="142" height="40" rx="20" fill="#0F172A" stroke="#334155"/>
+      <text x="366" y="434">flow receipts</text>
+    </g>
+    <g font-weight="800" font-size="38" fill="#F8FAFC">
+      <text x="72" y="512">93.1%</text><text x="252" y="512">26.8×</text><text x="408" y="512">10 B</text>
+    </g>
+    <g font-size="16" fill="#94A3B8">
+      <text x="72" y="540">smaller snapshots</text><text x="252" y="540">fewer tokens</text><text x="408" y="540">NO_CHANGE diff</text>
+    </g>
+    <text x="72" y="592" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" fill="#5EEAD4">github.com/SupremeAlpha-cmd/Apk-Delta</text>
+  </g>
+  <g>
+    <rect x="700" y="72" width="508" height="496" rx="26" fill="#0A1120" stroke="#334155" stroke-width="2"/>
+    <circle cx="739" cy="105" r="7" fill="#F87171"/><circle cx="767" cy="105" r="7" fill="#FBBF24"/><circle cx="795" cy="105" r="7" fill="#A3E635"/>
+    <text x="828" y="111" font-family="ui-monospace, Menlo, monospace" font-size="16" fill="#94A3B8">apkdelta · snapshot</text>
+    <line x1="700" y1="128" x2="1208" y2="128" stroke="#1E293B" stroke-width="2"/>
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19">
+      <text x="736" y="168" fill="#5EEAD4">rev: r1</text>
+      <text x="736" y="199" fill="#E2E8F0">screen: Courtyard</text>
+      <text x="736" y="230" fill="#E2E8F0">- button "Entrance lantern" [ref=e17]</text>
+      <text x="736" y="261" fill="#E2E8F0">- button "Kirasa" [ref=e18]</text>
+      <text x="736" y="292" fill="#E2E8F0">- button "Pond" [ref=e19]</text>
+      <text x="736" y="354" fill="#A3E635">$ apkdelta act tap e17</text>
+      <text x="736" y="385" fill="#5EEAD4">rev: r2 (from r1)</text>
+      <text x="736" y="416" fill="#FBBF24">~ updated: screen "Lesson 1"</text>
+      <text x="736" y="447" fill="#A3E635">+ text "First Greeting" [ref=e21]</text>
+      <text x="736" y="478" fill="#F87171">- button "Entrance lantern" [ref=e17]</text>
+      <text x="736" y="540" fill="#A3E635">✓ flow passed · receipt saved</text>
+    </g>
+  </g>
+</svg>

@@ -1,6 +1,27 @@
-# apkdelta
+<p align="center">
+  <img src="assets/hero.svg" alt="apkdelta — Playwright for APKs. The diff-only verification loop for AI agents building Android apps." width="100%">
+</p>
 
-> **The fast, diff-only verification loop for AI agents building APKs.**
+<p align="center">
+  <a href="https://github.com/SupremeAlpha-cmd/Apk-Delta/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/SupremeAlpha-cmd/Apk-Delta/ci.yml?branch=main&style=flat-square&label=CI"></a>
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-6_tools-A3E635?style=flat-square&labelColor=0B1220">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-5EEAD4?style=flat-square&labelColor=0B1220">
+</p>
+
+<h1 align="center">apkdelta</h1>
+
+<p align="center"><strong>Playwright for APKs.</strong><br>
+The fast, diff-only verification loop for AI agents building Android apps.</p>
+
+<p align="center">
+  <a href="#2-minute-quickstart">Quickstart</a> ·
+  <a href="#mcp-server-setup">MCP setup</a> ·
+  <a href="#measured-on-a-real-android">Benchmark</a> ·
+  <a href="#how-it-works">How it works</a>
+</p>
+
+> **Agents shouldn't burn thousands of tokens re-reading a whole screen to learn that one button changed.**
 
 `apkdelta` is a lightweight Python CLI and 6-tool stdio MCP server—**Playwright for APKs**. Instead of flooding an LLM's context window with raw `uiautomator` XML dumps and full-resolution screenshots on every tap, `apkdelta` compresses the Android UI into a tiny ref-based tree and returns **revisioned diffs** (`NO_CHANGE` when nothing shifts).
 
@@ -27,6 +48,46 @@ rev: r2 (from r1)
 changed: true
 ~ updated: input "Email" [ref=e1] value="dev@example.com"
 ```
+
+## Measured on a real Android
+
+Not a mock. `apkdelta` was run end-to-end against a real Flutter app on Android 14
+(build → install → launch → snapshot → tap → assert → screenshot → metrics),
+driving the courtyard → lesson flow in **5/5 steps, 4.6s**.
+
+| Screen | Raw `uiautomator` XML | apkdelta snapshot | Reduction |
+| :--- | ---: | ---: | ---: |
+| Courtyard | 10,290 B (~2,572 tok) | 705 B (~176 tok) | **93.1% · 14.6×** |
+| Lesson 1 | 6,697 B (~1,674 tok) | 250 B (~62 tok) | **96.3% · 26.8×** |
+| No-change diff | — | 10 B `NO_CHANGE` | **~2 tokens** |
+
+Screenshots stayed on disk (128 KB / 78 KB PNGs) instead of entering the agent's
+context — vision is opt-in, never the default. Every flow run, pass or fail, writes
+a replayable receipt to `.apkdelta/receipts/<utc>-<id>/` (`receipt.json` +
+`receipt.txt`: per-step action, timing, diff token estimate, artifacts, cleaned
+crash logs; typed text redacted).
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[AI agent] -->|6 MCP tools / CLI| B[apkdelta]
+    B -->|adb| C[Android device / emulator]
+    C -->|uiautomator XML| B
+    B -->|prune + fingerprint refs| D[Ref tree e1, e2, …]
+    D -->|diff vs last revision| E[~ updated · + added · - removed<br/>or NO_CHANGE]
+    E --> A
+    B -.->|every flow| F[Receipt on disk<br/>steps · timing · tokens · logs]
+```
+
+1. **Snapshot** — the noisy view hierarchy is pruned into a tiny, deterministic
+   ref tree. Refs are fingerprinted and persisted, so they survive navigating
+   away and back.
+2. **Act** — tap, type, swipe, or key by ref (or by visible `text:` label).
+3. **Diff** — the agent gets only what changed since the last revision.
+   Nothing changed? Ten bytes: `NO_CHANGE`.
+4. **Flow** — chain it all declaratively in YAML/JSON; the agent wakes only
+   on failure, with a receipt that says exactly which step broke and why.
 
 ## 2-Minute Quickstart
 
