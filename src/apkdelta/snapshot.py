@@ -1,0 +1,342 @@
+"""Pruned, revisioned ref-based UI snapshots and local diffing."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from apkdelta.adb import adb_run, get_foreground_screen
+from apkdelta.errors import ApkDeltaError
+
+BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+
+ROLE_MAP = {
+    "Button": "button",
+    "ImageButton": "button",
+    "EditText": "input",
+    "AutoCompleteTextView": "input",
+    "CheckBox": "checkbox",
+    "Switch": "switch",
+    "ToggleButton": "switch",
+    "RadioButton": "radio",
+    "SeekBar": "slider",
+    "Spinner": "select",
+    "TextView": "text",
+    "ImageView": "image",
+    "WebView": "webview",
+}
+
+
+@dataclass(frozen=True)
+class UINode:
+    ref: str
+    fingerprint: str
+    role: str
+    label: str
+    bounds: tuple[int, int, int, int]  # x1, y1, x2, y2
+    value: str = ""
+    checked: bool | None = None
+    enabled: bool = True
+    secret: bool = False
+    scrollable: bool = False
+
+    @property
+    def center(self) -> tuple[int, int]:
+        x1, y1, x2, y2 = self.bounds
+        return ((x1 + x2) // 2, (y1 + y2) // 2)
+
+    def state_tuple(self) -> tuple:
+        return (self.label, self.value, self.checked, self.enabled, self.secret)
+
+    def format_line(self) -> str:
+        label_part = f' "{_escape(self.label)}"' if self.label else ""
+        parts = [f"{self.role}{label_part} [ref={self.ref}]"]
+        if self.role == "input":
+            if self.secret:
+                parts.append("secret=true")
+            else:
+                parts.append(f'value="{_escape(self.value)}"')
+        if self.checked is not None:
+            parts.append(f"checked={str(self.checked).lower()}")
+        if not self.enabled:
+            parts.append("enabled=false")
+        if self.scrollable:
+            parts.append("scrollable=true")
+        return " ".join(parts)
+
+
+@dataclass
+class Snapshot:
+    rev: str
+    screen: str
+    nodes: list[UINode]
+    next_ref_id: int
+
+    def by_fingerprint(self) -> dict[str, UINode]:
+        return {n.fingerprint: n for n in self.nodes}
+
+    def by_ref(self) -> dict[str, UINode]:
+        return {n.ref: n for n in self.nodes}
+
+    def render_full(self) -> str:
+        lines = [f"rev: {self.rev}", f"screen: {self.screen}"]
+        for node in self.nodes:
+            lines.append(f"- {node.format_line()}")
+        return "\n".join(lines)
+
+    def render_find(self, query: str) -> str:
+        needle = query.strip().lower()
+        matches = [n for n in self.nodes if needle in n.label.lower() or needle in n.value.lower()]
+        lines = [f"rev: {self.rev}", f"screen: {self.screen}", f"matches: {len(matches)}"]
+        for node in matches:
+            lines.append(f"- {node.format_line()}")
+        return "\n".join(lines)
+
+
+def _escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").strip()
+
+
+def _parse_bounds(raw: str) -> tuple[int, int, int, int] | None:
+    m = BOUNDS_RE.fullmatch(raw.strip())
+    if not m:
+        return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return None if (x2 <= x1 or y2 <= y1) else (x1, y1, x2, y2)
+
+
+def _infer_role(cls_name: str, clickable: bool, checkable: bool, scrollable: bool) -> str:
+    short = cls_name.rsplit(".", 1)[-1]
+    if short in ROLE_MAP:
+        return ROLE_MAP[short]
+    if checkable:
+        return "checkbox"
+    if clickable:
+        return "button"
+    if scrollable:
+        return "list"
+    return "text"
+
+
+def _fingerprint(role: str, label: str, res_id: str, idx: int) -> str:
+    # Prefer resource-id as the identity anchor when present so dynamic text updates
+    # (e.g. "Follow" -> "Following") emit `~ updated` with the same ref instead of remove+add.
+    identity = res_id if res_id else label
+    raw = f"{role}|{identity}|{res_id}|{idx}".encode("utf-8")
+    return hashlib.sha1(raw).hexdigest()[:10]
+
+
+def parse_xml(
+    xml_text: str,
+    screen: str,
+    prev: Snapshot | None = None,
+) -> Snapshot:
+    """Parse raw `uiautomator dump` XML into a pruned, revisioned Snapshot."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise ApkDeltaError("INVALID_UI_XML", f"Failed to parse uiautomator XML: {exc}") from exc
+
+    prev_map = prev.by_fingerprint() if prev else {}
+    next_id = prev.next_ref_id if prev else 1
+    rev_num = int(prev.rev[1:]) + 1 if prev else 1
+
+    seen_counts: dict[tuple[str, str, str], int] = {}
+    nodes: list[UINode] = []
+
+    for elem in root.iter("node"):
+        bounds = _parse_bounds(elem.attrib.get("bounds", ""))
+        if bounds is None:
+            continue
+
+        text = elem.attrib.get("text", "").strip()
+        desc = elem.attrib.get("content-desc", "").strip()
+        res_id = elem.attrib.get("resource-id", "").rsplit("/", 1)[-1]
+        clickable = elem.attrib.get("clickable") == "true"
+        checkable = elem.attrib.get("checkable") == "true"
+        scrollable = elem.attrib.get("scrollable") == "true"
+        focusable = elem.attrib.get("focusable") == "true"
+        enabled = elem.attrib.get("enabled", "true") == "true"
+        secret = elem.attrib.get("password") == "true"
+        checked = (elem.attrib.get("checked") == "true") if checkable else None
+
+        is_interactive = clickable or checkable or scrollable or (
+            focusable and "EditText" in elem.attrib.get("class", "")
+        )
+        if not is_interactive and not text and not desc:
+            continue
+
+        role = _infer_role(elem.attrib.get("class", ""), clickable, checkable, scrollable)
+        if role == "input":
+            label = desc or res_id
+            value = "" if secret else text
+        else:
+            label = text or desc or res_id
+            value = ""
+
+        if not label and not is_interactive:
+            continue
+
+        identity = res_id if res_id else label
+        key = (role, identity, res_id)
+        idx = seen_counts.get(key, 0)
+        seen_counts[key] = idx + 1
+
+        fp = _fingerprint(role, label, res_id, idx)
+        if fp in prev_map:
+            ref = prev_map[fp].ref
+        else:
+            ref = f"e{next_id}"
+            next_id += 1
+
+        nodes.append(
+            UINode(
+                ref=ref,
+                fingerprint=fp,
+                role=role,
+                label=label,
+                bounds=bounds,
+                value=value,
+                checked=checked,
+                enabled=enabled,
+                secret=secret,
+                scrollable=scrollable,
+            )
+        )
+
+    return Snapshot(rev=f"r{rev_num}", screen=screen, nodes=nodes, next_ref_id=next_id)
+
+
+def diff_snapshots(prev: Snapshot | None, curr: Snapshot) -> str:
+    """Return a compact diff string, a full snapshot if no prev, or NO_CHANGE."""
+    if prev is None:
+        return curr.render_full()
+
+    prev_map = prev.by_fingerprint()
+    curr_map = curr.by_fingerprint()
+
+    removed = [n for fp, n in prev_map.items() if fp not in curr_map]
+    added = [n for fp, n in curr_map.items() if fp not in prev_map]
+    changed = [
+        n for fp, n in curr_map.items()
+        if fp in prev_map and prev_map[fp].state_tuple() != n.state_tuple()
+    ]
+    screen_changed = prev.screen != curr.screen
+
+    if not (removed or added or changed or screen_changed):
+        return "NO_CHANGE"
+
+    lines = [f"rev: {curr.rev} (from {prev.rev})"]
+    if screen_changed:
+        lines.append(f"screen: {prev.screen} -> {curr.screen}")
+    lines.append("changed: true")
+
+    for n in removed:
+        lines.append(f"- removed: {n.format_line()}")
+    for n in changed:
+        lines.append(f"~ updated: {n.format_line()}")
+    for n in added:
+        lines.append(f"+ added: {n.format_line()}")
+    return "\n".join(lines)
+
+
+def _state_file(device_id: str, workspace: Path | None = None) -> Path:
+    root = (workspace or Path.cwd()).resolve()
+    safe_id = re.sub(r"[^a-zA-Z0-9._-]", "_", device_id)
+    return root / ".apkdelta" / "state" / f"{safe_id}.json"
+
+
+def load_snapshot_state(device_id: str, workspace: Path | None = None) -> Snapshot | None:
+    path = _state_file(device_id, workspace)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        nodes = [
+            UINode(
+                ref=n["ref"],
+                fingerprint=n["fingerprint"],
+                role=n["role"],
+                label=n["label"],
+                bounds=tuple(n["bounds"]),  # type: ignore[arg-type]
+                value=n.get("value", ""),
+                checked=n.get("checked"),
+                enabled=n.get("enabled", True),
+                secret=n.get("secret", False),
+                scrollable=n.get("scrollable", False),
+            )
+            for n in data["nodes"]
+        ]
+        return Snapshot(
+            rev=data["rev"],
+            screen=data["screen"],
+            nodes=nodes,
+            next_ref_id=data["next_ref_id"],
+        )
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
+def save_snapshot_state(device_id: str, snap: Snapshot, workspace: Path | None = None) -> None:
+    path = _state_file(device_id, workspace)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "rev": snap.rev,
+        "screen": snap.screen,
+        "next_ref_id": snap.next_ref_id,
+        "nodes": [asdict(n) for n in snap.nodes],
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def dump_ui_xml(device_id: str, retries: int = 3) -> str:
+    """Dump UI hierarchy XML from device with retry/backoff for busy animations."""
+    last_err = ""
+    for attempt in range(retries):
+        res = adb_run(
+            device_id,
+            ["exec-out", "uiautomator", "dump", "/dev/tty"],
+            timeout=15.0,
+            check=False,
+        )
+        text = res.text
+        xml_start = text.find("<?xml")
+        if xml_start != -1:
+            return text[xml_start:]
+        last_err = res.err_text.strip() or text.strip()
+        if attempt < retries - 1:
+            time.sleep(0.4 * (attempt + 1))
+
+    raise ApkDeltaError(
+        "UIAUTOMATOR_FAILED",
+        f"Failed to dump UI hierarchy: {last_err or 'empty output'}",
+        "Wait for animations to settle or use `screenshot --inline` if the screen uses a custom canvas.",
+    )
+
+
+def capture_snapshot(
+    device_id: str,
+    *,
+    mode: str = "diff",
+    find: str | None = None,
+    prev: Snapshot | None = None,
+    workspace: Path | None = None,
+) -> tuple[Snapshot, str]:
+    """Capture a fresh snapshot, persist it, and return (Snapshot, rendered_output)."""
+    if prev is None:
+        prev = load_snapshot_state(device_id, workspace)
+    xml_text = dump_ui_xml(device_id)
+    screen = get_foreground_screen(device_id)
+    curr = parse_xml(xml_text, screen=screen, prev=prev)
+    save_snapshot_state(device_id, curr, workspace)
+
+    if find:
+        return curr, curr.render_find(find)
+    if mode == "full" or prev is None:
+        return curr, curr.render_full()
+    return curr, diff_snapshots(prev, curr)

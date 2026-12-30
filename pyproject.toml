@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "apkdelta"
+version = "0.1.0"
+description = "The fast, diff-only verification loop for AI agents building APKs."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "Pillow>=10.0.0",
+    "PyYAML>=6.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/SupremeAlpha-cmd/Apk-Delta"
+Repository = "https://github.com/SupremeAlpha-cmd/Apk-Delta"
+Issues = "https://github.com/SupremeAlpha-cmd/Apk-Delta/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+apkdelta = "apkdelta.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

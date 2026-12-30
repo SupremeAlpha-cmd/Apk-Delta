@@ -1,0 +1,223 @@
+"""Android device, emulator, app lifecycle, and PID-scoped logcat management."""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from apkdelta.adb import (
+    adb_run,
+    find_binary,
+    get_adb_bin,
+    list_connected_devices,
+    resolve_device_id,
+    run_cmd,
+)
+from apkdelta.errors import ApkDeltaError
+from apkdelta.validation import (
+    parse_since_seconds,
+    resolve_workspace_path,
+    validate_avd,
+    validate_package,
+)
+
+
+def device_doctor() -> dict[str, Any]:
+    """Check availability of adb, emulator, flutter, gradle, and connected devices."""
+    adb = find_binary("adb", ("platform-tools",))
+    emulator = find_binary("emulator", ("emulator",))
+    flutter = find_binary("flutter")
+    gradle = find_binary("gradle")
+
+    devices: list[dict[str, str]] = []
+    if adb:
+        try:
+            devices = list_connected_devices()
+        except ApkDeltaError:
+            devices = []
+
+    return {
+        "adb": adb or "missing",
+        "emulator": emulator or "missing",
+        "flutter": flutter or "missing",
+        "gradle": gradle or "missing",
+        "devices": devices,
+        "ready": bool(adb),
+    }
+
+
+def device_list() -> list[dict[str, str]]:
+    return list_connected_devices()
+
+
+def device_boot(avd: str, timeout_s: int = 120) -> dict[str, Any]:
+    avd_name = validate_avd(avd)
+    emu = find_binary("emulator", ("emulator",))
+    if not emu:
+        raise ApkDeltaError(
+            "EMULATOR_NOT_FOUND",
+            "Android emulator binary not found on PATH or ANDROID_HOME.",
+        )
+
+    before = {d["id"] for d in list_connected_devices()}
+    subprocess.Popen(
+        [emu, "-avd", avd_name, "-no-window", "-no-audio", "-no-boot-anim"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        shell=False,
+    )
+
+    deadline = time.monotonic() + timeout_s
+    target_id: str | None = None
+    while time.monotonic() < deadline:
+        current = list_connected_devices()
+        new_online = [d["id"] for d in current if d["id"] not in before and d["state"] == "device"]
+        if new_online:
+            target_id = new_online[0]
+            break
+        time.sleep(1.5)
+
+    if not target_id:
+        raise ApkDeltaError(
+            "BOOT_TIMEOUT",
+            f"Emulator '{avd_name}' did not appear online within {timeout_s}s.",
+        )
+
+    while time.monotonic() < deadline:
+        res = adb_run(target_id, ["shell", "getprop", "sys.boot_completed"], timeout=10.0, check=False)
+        if res.text.strip() == "1":
+            return {"device_id": target_id, "avd": avd_name, "status": "booted"}
+        time.sleep(1.5)
+
+    raise ApkDeltaError(
+        "BOOT_TIMEOUT",
+        f"Emulator '{target_id}' did not finish sys.boot_completed within {timeout_s}s.",
+    )
+
+
+def device_stop(device_id: str | None = None) -> dict[str, str]:
+    target = resolve_device_id(device_id)
+    adb_run(target, ["emu", "kill"], timeout=15.0)
+    return {"device_id": target, "status": "stopped"}
+
+
+def device_install(
+    apk_path: str,
+    *,
+    device_id: str | None = None,
+    workspace: Path | None = None,
+) -> dict[str, str]:
+    target = resolve_device_id(device_id)
+    resolved = resolve_workspace_path(apk_path, base_dir=workspace, must_exist=True)
+    if resolved.suffix.lower() != ".apk":
+        raise ApkDeltaError("INVALID_APK", f"Expected an .apk file, got {resolved.name!r}")
+    adb_run(target, ["install", "-r", "-t", str(resolved)], timeout=120.0)
+    return {"device_id": target, "apk_path": str(resolved), "status": "installed"}
+
+
+def device_launch(package: str, *, device_id: str | None = None) -> dict[str, str]:
+    target = resolve_device_id(device_id)
+    pkg = validate_package(package)
+    res = adb_run(
+        target,
+        ["shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"],
+        timeout=20.0,
+        check=False,
+    )
+    if res.returncode != 0 or "No activities found" in res.text:
+        raise ApkDeltaError(
+            "LAUNCH_FAILED",
+            f"Could not launch package {pkg!r}: {res.text.strip() or res.err_text.strip()}",
+            "Verify the package is installed and has a LAUNCHER activity.",
+        )
+    return {"device_id": target, "package": pkg, "status": "launched"}
+
+
+def device_clear(package: str, *, device_id: str | None = None) -> dict[str, str]:
+    target = resolve_device_id(device_id)
+    pkg = validate_package(package)
+    adb_run(target, ["shell", "pm", "clear", pkg], timeout=20.0)
+    return {"device_id": target, "package": pkg, "status": "cleared"}
+
+
+def device_logs(
+    package: str | None = None,
+    *,
+    since: str | None = None,
+    device_id: str | None = None,
+    max_lines: int = 80,
+) -> dict[str, Any]:
+    target = resolve_device_id(device_id)
+    pkg = validate_package(package) if package else None
+    since_sec = parse_since_seconds(since) if since else 60
+
+    pid: str | None = None
+    if pkg:
+        pid_res = adb_run(target, ["shell", "pidof", pkg], timeout=10.0, check=False)
+        pids = pid_res.text.strip().split()
+        if pids:
+            pid = pids[0]
+
+    if pid:
+        res = adb_run(target, ["logcat", "-d", "--pid", pid, "*:W"], timeout=15.0, check=False)
+        lines = [ln for ln in res.text.splitlines() if ln.strip()]
+        source = f"pid:{pid}"
+    else:
+        # App may have crashed and exited; inspect crash buffer and recent logcat filtered by package.
+        crash_res = adb_run(target, ["logcat", "-b", "crash", "-d"], timeout=15.0, check=False)
+        main_res = adb_run(target, ["logcat", "-d", "-t", str(since_sec * 20), "*:E"], timeout=15.0, check=False)
+        combined = crash_res.text.splitlines() + main_res.text.splitlines()
+        if pkg:
+            lines = [ln for ln in combined if pkg in ln or "FATAL EXCEPTION" in ln or "AndroidRuntime" in ln]
+        else:
+            lines = [ln for ln in combined if ln.strip()]
+        source = "crash+error_buffer"
+
+    tail = lines[-max_lines:]
+    return {
+        "device_id": target,
+        "package": pkg,
+        "source": source,
+        "line_count": len(tail),
+        "logs": "\n".join(tail) if tail else "(no matching logs)",
+    }
+
+
+def run_device_action(
+    action: str,
+    *,
+    device_id: str | None = None,
+    avd: str | None = None,
+    apk_path: str | None = None,
+    package: str | None = None,
+    since: str | None = None,
+    workspace: Path | None = None,
+) -> dict[str, Any]:
+    if action == "doctor":
+        return device_doctor()
+    if action == "list":
+        return {"devices": device_list()}
+    if action == "boot":
+        if not avd:
+            raise ApkDeltaError("MISSING_AVD", "Action 'boot' requires 'avd'.")
+        return device_boot(avd)
+    if action == "stop":
+        return device_stop(device_id)
+    if action == "install":
+        if not apk_path:
+            raise ApkDeltaError("MISSING_APK_PATH", "Action 'install' requires 'apk_path'.")
+        return device_install(apk_path, device_id=device_id, workspace=workspace)
+    if action == "launch":
+        if not package:
+            raise ApkDeltaError("MISSING_PACKAGE", "Action 'launch' requires 'package'.")
+        return device_launch(package, device_id=device_id)
+    if action == "clear":
+        if not package:
+            raise ApkDeltaError("MISSING_PACKAGE", "Action 'clear' requires 'package'.")
+        return device_clear(package, device_id=device_id)
+    if action == "logs":
+        return device_logs(package, since=since, device_id=device_id)
+    raise ApkDeltaError("UNKNOWN_DEVICE_ACTION", f"Unknown device action: {action!r}")
