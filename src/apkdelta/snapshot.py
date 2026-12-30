@@ -176,7 +176,7 @@ def parse_xml(
                 res_id_counts[rid] = res_id_counts.get(rid, 0) + 1
 
     seen_counts: dict[tuple[str, str], int] = {}
-    nodes: list[UINode] = []
+    raw_nodes: list[tuple[str, str, str, tuple[int, int, int, int], str, bool | None, bool, bool, bool, tuple[str, str]]] = []
 
     for elem in root.iter("node"):
         bounds = _parse_bounds(elem.attrib.get("bounds", ""))
@@ -219,9 +219,16 @@ def parse_xml(
         seen_counts[key] = idx + 1
 
         fp = _fingerprint(role, label, res_id, row_ctx, idx, unique_res_id)
-        if fp in prev_map:
+        raw_nodes.append((fp, role, label, bounds, value, checked, enabled, secret, scrollable, key))
+
+    nodes: list[UINode] = []
+    for fp, role, label, bounds, value, checked, enabled, secret, scrollable, key in raw_nodes:
+        ambiguous = seen_counts[key] > 1
+        if not ambiguous and fp in prev_map:
             ref = prev_map[fp].ref
         else:
+            # Expire refs on ambiguous identical siblings so agents get REF_NOT_FOUND
+            # and re-snapshot instead of tapping the wrong row.
             ref = f"e{next_id}"
             next_id += 1
 

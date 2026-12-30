@@ -114,13 +114,57 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "flow",
-        "description": "Run a declarative YAML/JSON sequence (from flow_path or inline steps) in one call. Stops on first failure.",
+        "description": (
+            "Run a declarative YAML/JSON sequence (from flow_path or inline steps) in one call. "
+            "Stops on first failure. Example inline steps: "
+            "[{\"action\": \"launch\", \"package\": \"com.app\"}, "
+            "{\"action\": \"snapshot\", \"mode\": \"full\"}, "
+            "{\"action\": \"type\", \"ref\": \"e1\", \"text\": \"hi\"}, "
+            "{\"action\": \"tap\", \"ref\": \"e2\"}, "
+            "{\"action\": \"assert\", \"text\": \"Home\"}]"
+        ),
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
             "properties": {
                 "flow_path": {"type": "string", "description": "Path to YAML or JSON flow file."},
-                "steps": {"type": "array", "description": "Optional inline list of flow step objects."},
+                "steps": {
+                    "type": "array",
+                    "description": "Optional inline list of flow step objects.",
+                    "items": {
+                        "type": "object",
+                        "required": ["action"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "action": {
+                                "type": "string",
+                                "enum": [
+                                    "launch",
+                                    "clear",
+                                    "snapshot",
+                                    "tap",
+                                    "swipe",
+                                    "type",
+                                    "key",
+                                    "wait_for",
+                                    "assert",
+                                    "screenshot",
+                                ],
+                            },
+                            "package": {"type": "string"},
+                            "mode": {"type": "string", "enum": ["diff", "full"]},
+                            "find": {"type": "string"},
+                            "ref": {"type": "string"},
+                            "coords": {"type": "string"},
+                            "text": {"type": "string"},
+                            "keycode": {"type": "string"},
+                            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 120},
+                            "clear_first": {"type": "boolean"},
+                            "gone": {"type": "boolean"},
+                            "screen": {"type": "string"},
+                        },
+                    },
+                },
                 "device_id": {"type": "string"},
             },
         },

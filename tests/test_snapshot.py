@@ -114,3 +114,19 @@ def test_identical_list_buttons_never_shift_refs() -> None:
     assert "e2" not in s2.by_ref()
     assert s2.by_ref()["e4"].label == "Delete"
     assert s2.by_ref()["e6"].label == "Delete"
+
+
+def test_ambiguous_identical_siblings_expire_old_refs() -> None:
+    ambiguous_xml = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+    <hierarchy rotation="0">
+      <node class="android.widget.Button" text="Delete" clickable="true" bounds="[0,100][500,200]" />
+      <node class="android.widget.Button" text="Delete" clickable="true" bounds="[0,220][500,320]" />
+    </hierarchy>
+    """
+    s1 = parse_xml(ambiguous_xml, screen="List")
+    s2 = parse_xml(ambiguous_xml, screen="List", prev=s1)
+    assert list(s1.by_ref().keys()) == ["e1", "e2"]
+    # Ambiguous siblings must not reuse e1/e2; old refs expire so agents re-snapshot safely.
+    assert "e1" not in s2.by_ref()
+    assert "e2" not in s2.by_ref()
+    assert list(s2.by_ref().keys()) == ["e3", "e4"]

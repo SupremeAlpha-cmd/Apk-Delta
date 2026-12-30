@@ -56,7 +56,22 @@ export APKDELTA_ADB_HOST=127.0.0.1
 export APKDELTA_ADB_PORT=15037
 ```
 
-Or run a declarative flow in one shot:
+Or run a declarative flow in one shot (`flows/smoke.yaml`):
+
+```yaml
+package: com.example.app
+steps:
+  - action: launch
+  - action: snapshot
+    mode: full
+  - action: type
+    ref: e1
+    text: "dev@example.com"
+  - action: tap
+    ref: e3
+  - action: assert
+    text: "Home"
+```
 
 ```bash
 apkdelta flow flows/smoke.yaml
